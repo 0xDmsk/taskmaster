@@ -375,9 +375,11 @@ TOOLS = {
                         "secrets redacted, and attributed to the execution "
                         "that made it — browse with list_traffic / "
                         "get_traffic_flow. The agent trusts the recorder CA "
-                        "automatically. Not for reporting agents; mutually "
-                        "exclusive with proxy_url (chain into Burp with "
-                        "TASKMASTER_RECORDER_UPSTREAM)."
+                        "automatically. The operator's Proxy page rules apply "
+                        "(blocked hosts get a 403 from the proxy, scope "
+                        "allowlist, header injection). Not for reporting "
+                        "agents; mutually exclusive with proxy_url (the Proxy "
+                        "page's upstream setting chains into Burp)."
                     ),
                 },
                 "session_dir": {
@@ -564,9 +566,11 @@ TOOLS = {
             "record_traffic), newest first, without bodies. Filter by engagement, "
             "execution, host, method, status or URL substring. capture_gaps lists, per "
             "host, flows the proxy could NOT record (tls_failed: the client rejected "
-            "the interception certificate, e.g. pinning; error: upstream failure) — "
-            "absence of traffic for such a host is a capture gap, not proof of "
-            "inactivity."
+            "the interception certificate, e.g. pinning; error: upstream failure; "
+            "passthrough: an operator rule tunnels it unrecorded) — absence of traffic "
+            "for such a host is a capture gap, not proof of inactivity. capture=blocked "
+            "lists requests the operator's proxy rules refused (403 from the proxy, "
+            "never reached the target)."
         ),
         "handler": handle_list_traffic,
         "inputSchema": {
@@ -578,7 +582,10 @@ TOOLS = {
                 "url_contains": {"type": "string"},
                 "method": {"type": "string"},
                 "status_code": {"type": "integer"},
-                "capture": {"type": "string", "enum": ["recorded", "error", "tls_failed"]},
+                "capture": {
+                    "type": "string",
+                    "enum": ["recorded", "error", "tls_failed", "passthrough", "blocked"],
+                },
                 "surface_ref": {
                     "type": "string",
                     "description": (
@@ -610,8 +617,10 @@ TOOLS = {
     "recorder_status": {
         "description": (
             "Recording proxy status: running, bridge address, CA path, and flows "
-            "spooled because Taskmaster was unreachable. ingest_spool=true stores the "
-            "spooled flows and clears the spool."
+            "spooled because Taskmaster was unreachable, active operator rule count "
+            "and default action (allow, or block = scope allowlist). ingest_spool=true "
+            "stores the spooled flows and clears the spool. Rules and the upstream "
+            "proxy are managed by the operator on the dashboard's Proxy page."
         ),
         "handler": handle_recorder_status,
         "inputSchema": {

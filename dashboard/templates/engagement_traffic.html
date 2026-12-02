@@ -35,7 +35,7 @@
     <input type="text" name="status" value="{{ filters.status or '' }}" placeholder="Status" size="5">
     <select name="capture" onchange="this.form.submit()">
         <option value="">All captures</option>
-        {% for c in ['recorded', 'error', 'tls_failed'] %}
+        {% for c in ['recorded', 'error', 'tls_failed', 'passthrough', 'blocked'] %}
         <option value="{{ c }}" {% if filters.capture == c %}selected{% endif %}>{{ c|replace('_', ' ') }}</option>
         {% endfor %}
     </select>
@@ -81,58 +81,5 @@
 </div>
 {% endif %}
 
-<script>
-(function() {
-    var drawer = document.getElementById('traffic-drawer');
-    if (!drawer) return;
-
-    function el(tag, cls, text) {
-        var node = document.createElement(tag);
-        if (cls) node.className = cls;
-        if (text !== undefined) node.textContent = text;
-        return node;
-    }
-    function headers(title, list) {
-        var box = el('div', 'traffic-part');
-        box.appendChild(el('h4', null, title));
-        box.appendChild(el('pre', 'traffic-pre', (list || []).map(function(h) { return h[0] + ': ' + h[1]; }).join('\n') || '(none)'));
-        return box;
-    }
-    function body(title, b, truncated) {
-        var box = el('div', 'traffic-part');
-        box.appendChild(el('h4', null, title));
-        var text = '(no body stored)';
-        if (b && b.text !== undefined) text = b.text;
-        else if (b && b.b64 !== undefined) text = '[binary, base64]\n' + b.b64;
-        else if (b && b.missing) text = '(body file missing)';
-        if (b && b.clipped) text += '\n… (clipped for display)';
-        if (truncated) text += '\n… (truncated at capture)';
-        box.appendChild(el('pre', 'traffic-pre', text));
-        return box;
-    }
-    function show(flow) {
-        drawer.replaceChildren();
-        drawer.appendChild(el('h4', null, (flow.method || flow.capture) + ' ' + (flow.url || flow.host)));
-        var meta = el('p', 'surface-ref', [flow.ts, 'status ' + (flow.status_code || '—'),
-            (flow.duration_ms || 0) + ' ms', 'executor ' + (flow.executor_id || '—')].join(' · '));
-        drawer.appendChild(meta);
-        if (flow.error) drawer.appendChild(el('p', 'graph-flag', flow.error));
-        drawer.appendChild(headers('Request headers', flow.request_headers));
-        drawer.appendChild(body('Request body', flow.request_body, flow.request_truncated));
-        drawer.appendChild(headers('Response headers', flow.response_headers));
-        drawer.appendChild(body('Response body', flow.response_body, flow.response_truncated));
-    }
-    document.querySelectorAll('.traffic-row').forEach(function(row) {
-        row.addEventListener('click', function(evt) {
-            if (evt.target.closest('a')) return;
-            document.querySelectorAll('.traffic-row.selected').forEach(function(r) { r.classList.remove('selected'); });
-            row.classList.add('selected');
-            fetch('/api/traffic/' + encodeURIComponent(row.dataset.flowId))
-                .then(function(r) { return r.json(); })
-                .then(show)
-                .catch(function() { drawer.replaceChildren(el('p', 'graph-flag', 'Could not load this flow.')); });
-        });
-    });
-})();
-</script>
+<script src="/static/traffic_drawer.js"></script>
 {% endblock %}

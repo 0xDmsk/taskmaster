@@ -28,8 +28,8 @@ def _allocate_host_port():
         sock.close()
 
 
-def handle_spawn_agent(arguments):
-    # Load .env file manually if it exists
+def _dotenv():
+    """The project's .env as a dict (no interpolation)."""
     env_path = os.path.join(config.PROJECT_DIR, ".env")
     env_vars = {}
     if os.path.exists(env_path):
@@ -40,6 +40,30 @@ def handle_spawn_agent(arguments):
                     if "=" in line:
                         key, value = line.split("=", 1)
                         env_vars[key.strip()] = value.strip()
+    return env_vars
+
+
+def taskmaster_endpoint(arguments=None, env_vars=None):
+    """(host, port) containers use to reach Taskmaster: arguments, then .env, then env."""
+    arguments = arguments or {}
+    env_vars = _dotenv() if env_vars is None else env_vars
+    host = normalize_taskmaster_host(
+        arguments.get("taskmaster_host")
+        or env_vars.get("TASKMASTER_HOST")
+        or os.environ.get("TASKMASTER_HOST")
+        or "host.docker.internal"
+    )
+    port = (
+        arguments.get("taskmaster_port")
+        or env_vars.get("TASKMASTER_PORT")
+        or os.environ.get("TASKMASTER_PORT")
+        or "5000"
+    )
+    return host, port
+
+
+def handle_spawn_agent(arguments):
+    env_vars = _dotenv()
 
     target = arguments.get("target")
     mission = arguments.get("mission")
@@ -63,33 +87,21 @@ def handle_spawn_agent(arguments):
             ),
         }
 
-    # Configuration - check .env first, then process env, then default
-    taskmaster_host = normalize_taskmaster_host(
-        arguments.get("taskmaster_host")
-        or env_vars.get("TASKMASTER_HOST")
-        or os.environ.get("TASKMASTER_HOST")
-        or "host.docker.internal"
-    )
-    taskmaster_port = (
-        arguments.get("taskmaster_port")
-        or env_vars.get("TASKMASTER_PORT")
-        or os.environ.get("TASKMASTER_PORT")
-        or "5000"
-    )
+    taskmaster_host, taskmaster_port = taskmaster_endpoint(arguments, env_vars)
     # Proxy is opt-in per-call only. We deliberately do NOT fall back to the
     # MCP server's HTTP_PROXY or .env — Docker containers route to external
     # networks directly, so the only reason to set a proxy here is when the
     # caller explicitly wants traffic to flow through Burp (or similar).
     proxy_url = arguments.get("proxy_url") or ""
     # Recording proxy (tools/recorder.py): opt-in per spawn. It replaces
-    # proxy_url — chain into Burp with TASKMASTER_RECORDER_UPSTREAM instead.
+    # proxy_url — chain into Burp with the Proxy page's upstream setting instead.
     record_traffic = _bool_arg(arguments.get("record_traffic"))
     if record_traffic and proxy_url:
         return {
             "status": "error",
             "message": (
-                "record_traffic and proxy_url are mutually exclusive; set "
-                "TASKMASTER_RECORDER_UPSTREAM to chain the recorder into another proxy."
+                "record_traffic and proxy_url are mutually exclusive; set an upstream "
+                "proxy on the dashboard's Proxy page to chain the recorder into Burp."
             ),
         }
     if record_traffic and agent_type == "reporting":

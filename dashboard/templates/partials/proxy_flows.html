@@ -1,0 +1,27 @@
+{% set listing = proxy.traffic %}
+{% if not listing.flows %}
+<div class="empty-state">
+    {% if proxy.filtered %}No flows match these filters.{% else %}Nothing recorded yet.{% endif %}
+</div>
+{% else %}
+<table class="surface-matrix traffic-table">
+    <thead>
+        <tr><th>Time</th><th>Method</th><th>Status</th><th>URL</th><th>Size</th><th>Engagement</th><th>Agent</th></tr>
+    </thead>
+    <tbody>
+        {% for f in listing.flows %}
+        <tr class="surface-row traffic-row capture-{{ f.capture }}" data-flow-id="{{ f.flow_id }}">
+            <td class="surface-ref" title="{{ f.ts }}">{{ f.ts[5:10] }} {{ f.ts[11:19] }}</td>
+            <td><span class="http-method m-{{ (f.method or 'tls')|lower }}">{{ f.method or f.capture|replace('_', ' ') }}</span>{% if f.capture == 'blocked' %} <span class="cov-pill proxy-act-block">blocked</span>{% endif %}</td>
+            <td class="traffic-status s{{ (f.status_code or 0) // 100 }}">{{ f.status_code or '—' }}</td>
+            <td class="surface-endpoint" title="{{ f.url }}">{{ f.url or f.host }}{% if f.error and f.capture != 'blocked' %} <span class="graph-flag">{{ f.error }}</span>{% elif f.capture == 'blocked' %} <span class="surface-ref">{{ f.error }}</span>{% endif %}</td>
+            <td class="surface-ref">{{ f.response_size }}{% if f.response_truncated %}+{% endif %}</td>
+            <td class="surface-ref">{% if f.engagement_id %}<a href="/reporting/engagements/{{ f.engagement_id }}/traffic{% if f.execution_id %}?execution={{ f.execution_id }}{% endif %}">{{ proxy.engagement_names.get(f.engagement_id, f.engagement_id)|truncate(28) }}</a>{% else %}<span title="No execution of this agent matches the flow's time">unattributed</span>{% endif %}</td>
+            <td class="surface-ref">{{ f.executor_id or '—' }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+<p class="surface-ref">Newest {{ listing.flows|length }} of {{ listing.total }}{% if listing.capture_gaps %} · capture gaps on
+{% for host in listing.capture_gaps %}<code>{{ host or '(unknown)' }}</code>{{ ', ' if not loop.last }}{% endfor %}{% endif %}</p>
+{% endif %}

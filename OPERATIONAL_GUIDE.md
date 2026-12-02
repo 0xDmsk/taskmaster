@@ -345,16 +345,26 @@ need to evidence; it costs nothing to the agent.
   tested even when nobody passed `surface_refs`.
 - **Capture gaps are explicit.** `list_traffic.capture_gaps` lists hosts the proxy could
   not see into: `tls_failed` (the client rejected the interception certificate —
-  certificate pinning, a tool with its own CA store) and `error` (upstream failure). No
-  traffic for such a host is a gap in the record, not proof nothing happened; say so
-  rather than concluding from silence.
+  certificate pinning, a tool with its own CA store), `error` (upstream failure) and
+  `passthrough` (an operator rule tunnels that host without interception). No traffic for
+  such a host is a gap in the record, not proof nothing happened; say so rather than
+  concluding from silence.
+- **Operator proxy rules** (dashboard **Proxy** page, applied live): hosts can be blocked
+  (the proxy answers `403` with `X-Taskmaster-Proxy: blocked` and the body names the
+  rule — the request never reached the target; it is recorded as `capture=blocked`),
+  ignored (proxied, not recorded), tunnelled (`passthrough`), or the operator can set a
+  scope allowlist (`recorder_status.default_action = block`: only allowed hosts are
+  reachable). Headers may be injected into requests (e.g. a bug-bounty identification
+  header). A blocked request is the operator's scope decision: don't route around it
+  (no `proxy_url`, no direct connections); report it and move on.
 - **Secrets are redacted before storage:** credential headers and cookie values become
   `[REDACTED:<hash8>]` (equal hashes mean equal values, so you can still tell two sessions
   apart), sensitive query/form/JSON fields are masked, and a secret seen in a header is
   masked wherever it reappears. Never try to recover them from traffic; session material
   comes from `/session` as usual.
-- **Burp at the same time:** set `TASKMASTER_RECORDER_UPSTREAM=http://host.docker.internal:8080`
-  on the server so the recorder forwards through Burp. `record_traffic` and `proxy_url`
+- **Burp at the same time:** the operator sets the upstream proxy on the Proxy page (or
+  `TASKMASTER_RECORDER_UPSTREAM=http://host.docker.internal:8080` on the server) so the
+  recorder forwards through Burp. `record_traffic` and `proxy_url`
   are mutually exclusive on one spawn.
 - **If Taskmaster was down** while the agent worked, the recorder spools flows to disk;
   `recorder_status(ingest_spool=true)` stores them.

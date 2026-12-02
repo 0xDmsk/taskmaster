@@ -738,6 +738,8 @@ def get_engagement_surface(engagement_id, status=None, query=None):
 
 
 TRAFFIC_PAGE_SIZE = 100
+CAPTURE_FILTERS = ("recorded", "error", "tls_failed", "passthrough", "blocked")
+PROXY_LOG_SIZE = 50
 
 
 def get_engagement_traffic(engagement_id, filters, offset=0):
@@ -763,11 +765,7 @@ def get_engagement_traffic(engagement_id, filters, offset=0):
         url_contains=filters.get("q"),
         method=filters.get("method"),
         status_code=status_code,
-        capture=(
-            filters.get("capture")
-            if filters.get("capture") in ("recorded", "error", "tls_failed")
-            else None
-        ),
+        capture=(filters.get("capture") if filters.get("capture") in CAPTURE_FILTERS else None),
         limit=TRAFFIC_PAGE_SIZE,
         offset=offset,
     )
@@ -802,4 +800,42 @@ def get_engagement_exploration(engagement_id):
         "groups": groups,
         "frontier": frontier(graph),
         "total": len(graph["nodes"]),
+    }
+
+
+def get_proxy_page(filters):
+    """Proxy page payload: recorder status, settings/rules, and the newest flows (all engagements)."""
+    from state.proxy_settings import ACTIONS, METHODS, load_settings
+    from state.traffic import list_flows
+    from tools.recorder import recorder_status
+
+    try:
+        status = recorder_status()
+    except OSError as exc:  # no docker binary on this host
+        status = {"running": False, "state": "unavailable", "error": str(exc)}
+    try:
+        status_code = int(filters["status"]) if filters.get("status") else None
+    except ValueError:
+        status_code = None
+    listing = list_flows(
+        host=filters.get("host"),
+        url_contains=filters.get("q"),
+        status_code=status_code,
+        capture=filters.get("capture") if filters.get("capture") in CAPTURE_FILTERS else None,
+        limit=PROXY_LOG_SIZE,
+    )
+    engagement_names = {}
+    for flow in listing["flows"]:
+        eid = flow.get("engagement_id")
+        if eid and eid not in engagement_names:
+            engagement = get_engagement(eid)
+            engagement_names[eid] = engagement["name"] if engagement else eid
+    return {
+        "status": status,
+        "settings": load_settings(),
+        "actions": ACTIONS,
+        "methods": METHODS,
+        "traffic": listing,
+        "engagement_names": engagement_names,
+        "filtered": any(filters.values()),
     }

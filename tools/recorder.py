@@ -8,8 +8,10 @@ the container's bridge-network address, and its CA private key stays in
 ``<runtime>/recorder/`` which only the recorder mounts. Agents get just the CA
 certificate.
 
-``TASKMASTER_RECORDER_UPSTREAM`` chains the recorder into another proxy (Burp),
-so recording and manual interception can run together.
+The upstream proxy (Burp), rules and redaction are set on the dashboard's Proxy
+page (state/proxy_settings.py); ``TASKMASTER_RECORDER_UPSTREAM`` is the default
+upstream until one is saved there. Rules are re-read live by the addon; only an
+upstream change needs :func:`restart_recorder`.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import subprocess
 import time
 
 import config
+from state.proxy_settings import FILENAME, load_settings
 
 RECORDER_NAME = "taskmaster-recorder"
 RECORDER_PORT = 8080
@@ -69,14 +72,33 @@ def recorder_status() -> dict:
     if os.path.exists(spool):
         with open(spool, encoding="utf-8", errors="replace") as fh:
             spooled = sum(1 for line in fh if line.strip())
+    from state.proxy_settings import load_settings
+
+    settings = load_settings()
+    running_upstream = _running_upstream(info) if info else None
     return {
         "running": running,
+        "state": ((info.get("State") or {}).get("Status") if info else None) or "absent",
+        "started_at": (info.get("State") or {}).get("StartedAt") if running else None,
         "address": _address(info) if running else "",
         "port": RECORDER_PORT,
         "image": (info.get("Config") or {}).get("Image") if info else None,
         "ca_cert": ca_cert_path() if os.path.exists(ca_cert_path()) else None,
         "spooled_flows": spooled,
+        "upstream": running_upstream if running else None,
+        # The running container was started with a different upstream than saved.
+        "restart_needed": bool(running and running_upstream != (settings["upstream"] or "")),
+        "rules": sum(1 for r in settings["rules"] if r.get("enabled", True)),
+        "default_action": settings["default_action"],
     }
+
+
+def _running_upstream(info) -> str:
+    args = (info.get("Config") or {}).get("Cmd") or []
+    for i, arg in enumerate(args[:-1]):
+        if arg == "--mode" and args[i + 1].startswith("upstream:"):
+            return args[i + 1][len("upstream:") :]
+    return ""
 
 
 def _run_command(taskmaster_host: str, taskmaster_port: str) -> list[str]:
@@ -102,6 +124,8 @@ def _run_command(taskmaster_host: str, taskmaster_port: str) -> list[str]:
         f"TASKMASTER_PORT={taskmaster_port}",
         "-e",
         f"RECORDER_SPOOL=/home/mitmproxy/.mitmproxy/{SPOOL}",
+        "-e",
+        f"RECORDER_SETTINGS=/home/mitmproxy/.mitmproxy/{FILENAME}",
         image,
         "mitmdump",
         "--listen-port",
@@ -117,7 +141,7 @@ def _run_command(taskmaster_host: str, taskmaster_port: str) -> list[str]:
         "-s",
         "/addon/recorder_addon.py",
     ]
-    upstream = os.environ.get("TASKMASTER_RECORDER_UPSTREAM")
+    upstream = load_settings()["upstream"]
     if upstream:
         cmd += ["--mode", f"upstream:{upstream}"]
     return cmd
@@ -144,6 +168,37 @@ def ensure_recorder(taskmaster_host: str, taskmaster_port: str, wait_seconds: fl
         time.sleep(0.5)
     logs = _docker("logs", "--tail", "20", RECORDER_NAME, check=False).stdout
     raise RuntimeError(f"Recording proxy did not come up within {wait_seconds:.0f}s: {logs}")
+
+
+def stop_recorder() -> bool:
+    """Remove the recorder container; agents routed through it lose their proxy."""
+    return _docker("rm", "-f", RECORDER_NAME, check=False).returncode == 0
+
+
+def restart_recorder(taskmaster_host: str, taskmaster_port: str) -> dict:
+    """Recreate the container (applies a new upstream); the CA in recorder_dir is kept."""
+    stop_recorder()
+    return ensure_recorder(taskmaster_host, taskmaster_port)
+
+
+def recorder_logs(tail: int = 200) -> str:
+    """The container's recent output (mitmdump prints one line per flow, plus addon warnings)."""
+    tail = max(1, min(int(tail), 5000))
+    try:
+        result = subprocess.run(
+            ["docker", "logs", "--timestamps", "--tail", str(tail), RECORDER_NAME],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"(could not read recorder logs: {exc})"
+    if result.returncode != 0:
+        return result.stderr.strip() or "(recorder is not running)"
+    # docker logs replays the container's stdout and stderr on its own two streams.
+    lines = (result.stdout + result.stderr).splitlines()
+    return "\n".join(sorted(lines)[-tail:])
 
 
 def agent_proxy_url(status: dict, executor_id: str) -> str:

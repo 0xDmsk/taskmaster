@@ -11,13 +11,14 @@ refused (certificate pinning, an untrusted CA) is stored as ``capture =
 "tls_failed"`` and an upstream failure as ``capture = "error"``, so "nothing
 recorded" can be told apart from "nothing happened".
 
-Secrets are redacted before anything is written (``TASKMASTER_TRAFFIC_REDACT=0``
-keeps raw traffic): credential headers and cookie values become
+Secrets are redacted before anything is written (the dashboard's Proxy page can
+switch it off or add names to mask; until saved there,
+``TASKMASTER_TRAFFIC_REDACT=0`` switches it off): credential headers and cookie values become
 ``[REDACTED:<hash8>]`` (the hash lets two requests be matched without the value),
 sensitive query/form/JSON fields are masked, and any secret value seen in a
 header is also masked wherever it reappears in that flow's URL or bodies.
 Bodies live in files under ``<runtime>/traffic/`` (never mounted into agents),
-capped at ``TASKMASTER_TRAFFIC_MAX_BODY`` bytes each.
+capped at the Proxy page's max body size (default ``TASKMASTER_TRAFFIC_MAX_BODY``).
 """
 
 from __future__ import annotations
@@ -39,7 +40,10 @@ from state.surface import ingest_flow
 
 logger = logging.getLogger(__name__)
 
-CAPTURES = {"recorded", "error", "tls_failed"}
+CAPTURES = {"recorded", "error", "tls_failed", "blocked", "passthrough"}
+# Captures that mean "the recorder could not see this traffic" (blocked requests
+# were seen: the proxy refused them on a rule).
+GAP_CAPTURES = ("error", "tls_failed", "passthrough")
 MAX_BATCH = 500
 DEFAULT_MAX_BODY = 1_048_576
 # Bodies of these types are counted but not stored: they are large and never evidence.
@@ -64,20 +68,11 @@ _SECRET_NAME_RE = re.compile(
 _MIN_SECRET_LEN = 6
 
 
-def _redaction_enabled() -> bool:
-    return os.environ.get("TASKMASTER_TRAFFIC_REDACT", "1").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-        "off",
-    }
+def _settings() -> dict:
+    """Proxy page settings (state/proxy_settings.py), falling back to the environment."""
+    from state.proxy_settings import load_settings
 
-
-def _max_body() -> int:
-    try:
-        return int(os.environ.get("TASKMASTER_TRAFFIC_MAX_BODY", DEFAULT_MAX_BODY))
-    except ValueError:
-        return DEFAULT_MAX_BODY
+    return load_settings()
 
 
 def traffic_dir() -> str:
@@ -95,8 +90,13 @@ def _mask(value: str) -> str:
 class _Redactor:
     """Masks one flow's secrets, remembering each so later copies are masked too."""
 
-    def __init__(self) -> None:
+    def __init__(self, extra_names=()) -> None:
         self.secrets: set[str] = set()
+        # Operator-added names (Proxy page): exact, case-insensitive matches.
+        self.extra_names = {n.lower() for n in extra_names}
+
+    def secret_name(self, name: str) -> bool:
+        return bool(_SECRET_NAME_RE.search(name)) or name.lower() in self.extra_names
 
     def value(self, value: str) -> str:
         if len(value) >= _MIN_SECRET_LEN:
@@ -128,7 +128,7 @@ class _Redactor:
                 self.secrets.add(value)
                 return f"{scheme} {self.value(cred)}"
             return self.value(value)
-        if lname in _SECRET_HEADERS or _SECRET_NAME_RE.search(lname):
+        if lname in _SECRET_HEADERS or self.secret_name(lname):
             return self.value(value)
         return value
 
@@ -137,9 +137,9 @@ class _Redactor:
         if not query or "=" not in query:
             return query
         fields = parse_qsl(query, keep_blank_values=True)
-        if not any(_SECRET_NAME_RE.search(k) and v for k, v in fields):
+        if not any(self.secret_name(k) and v for k, v in fields):
             return query  # untouched: keep the original encoding byte for byte
-        masked = [(k, self.value(v) if _SECRET_NAME_RE.search(k) and v else v) for k, v in fields]
+        masked = [(k, self.value(v) if self.secret_name(k) and v else v) for k, v in fields]
         return urlencode(masked, safe="[]:")
 
     def url(self, url: str) -> str:
@@ -156,7 +156,7 @@ class _Redactor:
             return {
                 k: (
                     self.value(v)
-                    if isinstance(v, str) and v and _SECRET_NAME_RE.search(str(k))
+                    if isinstance(v, str) and v and self.secret_name(str(k))
                     else self.json_value(v)
                 )
                 for k, v in data.items()
@@ -244,12 +244,13 @@ def _decode_body(body: Any) -> tuple[bytes | None, bool]:
     return None, False
 
 
-def _store_body(flow_id: str, suffix: str, body: Any, content_type: str, redactor) -> tuple:
+def _store_body(
+    flow_id: str, suffix: str, body: Any, content_type: str, redactor, limit: int
+) -> tuple:
     """Write one body; returns (path or None, truncated)."""
     data, is_text = _decode_body(body)
     if data is None or any(content_type.lower().startswith(t) for t in _SKIP_BODY_TYPES):
         return None, False
-    limit = _max_body()
     truncated = len(data) > limit
     data = data[:limit]
     if is_text and redactor:
@@ -296,14 +297,14 @@ class _ExecutionResolver:
         return None
 
 
-def _flow_row(flow: dict, resolve, redact: bool) -> tuple[dict, dict | None]:
+def _flow_row(flow: dict, resolve, redact, max_body: int) -> tuple[dict, dict | None]:
     flow_id = _new_id("flw")
     capture = flow.get("capture") if flow.get("capture") in CAPTURES else "recorded"
     ts = _iso(flow.get("ts"))
     executor_id = str(flow.get("executor_id") or "")[:200]
     execution = resolve(executor_id, ts)
 
-    redactor = _Redactor() if redact else None
+    redactor = _Redactor(redact) if redact is not None else None
     req_headers = _header_list(flow.get("request_headers"))
     resp_headers = _header_list(flow.get("response_headers"))
     if redactor:
@@ -320,9 +321,11 @@ def _flow_row(flow: dict, resolve, redact: bool) -> tuple[dict, dict | None]:
 
     req_type = _header(req_headers, "content-type")
     resp_type = _header(resp_headers, "content-type")
-    req_path, req_trunc = _store_body(flow_id, "req", flow.get("request_body"), req_type, redactor)
+    req_path, req_trunc = _store_body(
+        flow_id, "req", flow.get("request_body"), req_type, redactor, max_body
+    )
     resp_path, resp_trunc = _store_body(
-        flow_id, "resp", flow.get("response_body"), resp_type, redactor
+        flow_id, "resp", flow.get("response_body"), resp_type, redactor, max_body
     )
 
     def _int(value):
@@ -369,14 +372,20 @@ def record_flows(flows: list) -> list[dict]:
         raise ValueError("flows must be a list")
     if len(flows) > MAX_BATCH:
         raise ValueError(f"at most {MAX_BATCH} flows per call")
-    redact = _redaction_enabled()
+    settings = _settings()
+    # None = no redaction; otherwise the operator's extra secret names.
+    redact = (settings.get("redact_names") or []) if settings["redact"] else None
+    try:
+        max_body = int(settings["max_body"])
+    except (TypeError, ValueError):
+        max_body = DEFAULT_MAX_BODY
     stored = []
     with _connect() as conn:
         resolve = _ExecutionResolver(conn)
         for flow in flows:
             if not isinstance(flow, dict):
                 continue
-            row, execution = _flow_row(flow, resolve, redact)
+            row, execution = _flow_row(flow, resolve, redact, max_body)
             if execution:
                 row["surface_item_id"] = ingest_flow(conn, execution, row)
             cols = ", ".join(row)
@@ -451,8 +460,9 @@ def list_flows(
         ).fetchall()
         gap_rows = conn.execute(
             f"SELECT host, capture, COUNT(*) AS n FROM traffic_flows {where}"
-            f"{' AND' if where else ' WHERE'} capture != 'recorded' GROUP BY host, capture",
-            params,
+            f"{' AND' if where else ' WHERE'} capture IN ({', '.join('?' for _ in GAP_CAPTURES)}) "
+            "GROUP BY host, capture",
+            [*params, *GAP_CAPTURES],
         ).fetchall()
     gaps: dict[str, dict] = {}
     for row in gap_rows:

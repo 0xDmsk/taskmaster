@@ -12,6 +12,7 @@ and take the captured path groups as their only argument. POST handlers read
 ``self.form`` and likewise take the captured path groups.
 """
 
+import html
 import json
 import logging
 import mimetypes
@@ -145,6 +146,10 @@ ROUTER.add("GET", r"/reporting/templates/new", "page_finding_template_new")
 ROUTER.add("GET", r"/reporting/templates/(?P<template_id>[^/]+)/edit", "page_finding_template_edit")
 ROUTER.add("GET", r"/reporting/templates", "page_finding_templates")
 ROUTER.add("GET", r"/agents", "page_agents")
+ROUTER.add("GET", r"/proxy", "page_proxy")
+ROUTER.add("GET", r"/proxy/flows", "partial_proxy_flows")
+ROUTER.add("GET", r"/proxy/logs", "partial_proxy_logs")
+ROUTER.add("GET", r"/proxy/ca\.pem", "get_proxy_ca")
 
 # --- POST routes ----------------------------------------------------------
 ROUTER.add("POST", r"/reporting/engagements", "post_create_engagement")
@@ -177,6 +182,12 @@ ROUTER.add("POST", r"/reporting/templates/(?P<template_id>[^/]+)/delete", "post_
 ROUTER.add("POST", r"/reporting/templates/(?P<template_id>[^/]+)/use", "post_use_template")
 ROUTER.add("POST", r"/reporting/templates/(?P<template_id>[^/]+)", "post_update_template")
 ROUTER.add("POST", r"/executions/(?P<execution_id>[^/]+)/engagement", "post_execution_engagement")
+ROUTER.add("POST", r"/proxy/settings", "post_proxy_settings")
+ROUTER.add("POST", r"/proxy/rules", "post_proxy_rule")
+ROUTER.add(
+    "POST", r"/proxy/rules/(?P<rule_id>[^/]+)/(?P<op>toggle|delete|move)", "post_proxy_rule_op"
+)
+ROUTER.add("POST", r"/proxy/control", "post_proxy_control")
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -725,9 +736,130 @@ class DashboardHandler(BaseHTTPRequestHandler):
             ),
         )
 
+    def _proxy_filters(self):
+        return {key: self.params.get(key) or None for key in ("host", "status", "capture", "q")}
+
+    def page_proxy(self, cap):
+        self._send_html(
+            200,
+            render(
+                "proxy.html",
+                page="proxy",
+                stats=self._stats(),
+                proxy=api.get_proxy_page(self._proxy_filters()),
+                message=self.params.get("message"),
+                error=self.params.get("error"),
+            ),
+        )
+
+    def partial_proxy_flows(self, cap):
+        self._send_html(
+            200,
+            render("partials/proxy_flows.html", proxy=api.get_proxy_page(self._proxy_filters())),
+        )
+
+    def partial_proxy_logs(self, cap):
+        from tools.recorder import recorder_logs
+
+        try:
+            tail = int(self.params.get("tail", "300"))
+        except ValueError:
+            tail = 300
+        # Escaped: log lines carry target-controlled URLs and htmx swaps this in as HTML.
+        self._send_html(200, html.escape(recorder_logs(tail) or "(no output yet)"))
+
+    def get_proxy_ca(self, cap):
+        from tools.recorder import ca_cert_path
+
+        path = ca_cert_path()
+        if not os.path.isfile(path):
+            self._send_html(404, "<h1>The recorder has not created its CA yet</h1>")
+            return
+        with open(path, "rb") as fh:
+            data = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-pem-file")
+        self.send_header("Content-Disposition", 'attachment; filename="taskmaster-recorder-ca.pem"')
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     # ----------------------------------------------------------------- #
     # POST handlers                                                      #
     # ----------------------------------------------------------------- #
+
+    def post_proxy_settings(self, cap):
+        from state.proxy_settings import update_settings
+
+        try:
+            update_settings(
+                upstream=self.form.get("upstream", ""),
+                max_body=self.form.get("max_body") or 0,
+                redact=self.form.get("redact") == "1",
+                redact_names=self.form.get("redact_names", ""),
+                default_action=self.form.get("default_action", "allow"),
+            )
+        except ValueError as exc:
+            self._redirect_with_message("/proxy", error=str(exc))
+            return
+        self._redirect_with_message("/proxy", message="Settings saved")
+
+    def post_proxy_rule(self, cap):
+        from state.proxy_settings import add_rule
+
+        try:
+            rule = add_rule(self.form)
+        except ValueError as exc:
+            self._redirect_with_message("/proxy", error=str(exc))
+            return
+        self._redirect_with_message("/proxy", message=f"Added {rule['id']}")
+
+    def post_proxy_rule_op(self, cap):
+        from state.proxy_settings import delete_rule, move_rule, toggle_rule
+
+        rule_id, op = cap["rule_id"], cap["op"]
+        try:
+            if op == "toggle":
+                rule = toggle_rule(rule_id)
+                message = f"{rule_id} {'enabled' if rule['enabled'] else 'disabled'}"
+            elif op == "delete":
+                delete_rule(rule_id)
+                message = f"Deleted {rule_id}"
+            else:
+                move_rule(rule_id, self.form.get("direction", "up"))
+                message = None
+        except ValueError as exc:
+            self._redirect_with_message("/proxy", error=str(exc))
+            return
+        self._redirect_with_message("/proxy", message=message)
+
+    def post_proxy_control(self, cap):
+        from tools import recorder
+        from tools.spawn_agent import taskmaster_endpoint
+        from tools.traffic import handle_recorder_status
+
+        action = self.form.get("action")
+        try:
+            if action in ("start", "restart"):
+                host, port = taskmaster_endpoint()
+                if action == "start":
+                    recorder.ensure_recorder(host, port)
+                else:
+                    recorder.restart_recorder(host, port)
+                message = "Recorder started" if action == "start" else "Recorder restarted"
+            elif action == "stop":
+                recorder.stop_recorder()
+                message = "Recorder stopped"
+            elif action == "ingest":
+                result = handle_recorder_status({"ingest_spool": True})
+                message = f"Ingested {result.get('ingested_from_spool', 0)} spooled flows"
+            else:
+                self._redirect_with_message("/proxy", error="Unknown action")
+                return
+        except (RuntimeError, OSError, ValueError) as exc:
+            self._redirect_with_message("/proxy", error=str(exc))
+            return
+        self._redirect_with_message("/proxy", message=message)
 
     def post_create_engagement(self, cap):
         result = handle_create_reporting_engagement(

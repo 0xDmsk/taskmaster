@@ -1,0 +1,214 @@
+{% extends "base.html" %}
+{% block title %}Proxy{% endblock %}
+{% block content %}
+{% set st = proxy.status %}
+{% set cfg = proxy.settings %}
+<div class="page-heading">
+    <div class="engagement-title-block">
+        <h2 class="page-title">Recording Proxy
+            <span class="cov-pill {{ 'cov-tested' if st.running else 'cov-discovered' }}">{{ 'running' if st.running else st.state }}</span>
+        </h2>
+        <div class="engagement-card-meta">
+            {% if st.running %}
+            <span>bridge {{ st.address }}:{{ st.port }}</span>
+            <span>{{ st.image }}</span>
+            <span title="{{ st.started_at }}">since {{ (st.started_at or '')[:19]|replace('T', ' ') }}</span>
+            <span>upstream {{ st.upstream or 'none (direct)' }}</span>
+            {% else %}
+            <span>Starts on the first <code>spawn_agent(record_traffic=true)</code>, or start it here.</span>
+            {% endif %}
+            <span>{{ st.rules or 0 }} active rule{{ 's' if st.rules != 1 }}</span>
+            <span>default: {{ cfg.default_action }}</span>
+        </div>
+    </div>
+    <div class="page-actions">
+        <form method="post" action="/proxy/control" class="inline-form">
+            {% if st.running %}
+            <button type="submit" name="action" value="restart" class="action-btn">Restart</button>
+            <button type="submit" name="action" value="stop" class="action-btn danger"
+                onclick="return confirm('Stop the recorder? Agents routed through it lose their proxy until it is started again.')">Stop</button>
+            {% else %}
+            <button type="submit" name="action" value="start" class="action-btn primary">Start</button>
+            {% endif %}
+            {% if st.spooled_flows %}
+            <button type="submit" name="action" value="ingest" class="action-btn">Ingest {{ st.spooled_flows }} spooled flow{{ 's' if st.spooled_flows != 1 }}</button>
+            {% endif %}
+        </form>
+        {% if st.ca_cert %}<a class="action-btn" href="/proxy/ca.pem">CA certificate</a>{% endif %}
+    </div>
+</div>
+
+{% if message %}<div class="flash success">{{ message }}</div>{% endif %}
+{% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+{% if st.error %}<div class="flash error">Docker is not available to the server: {{ st.error }}</div>{% endif %}
+{% if st.restart_needed %}
+<div class="flash error">The recorder is running with upstream <code>{{ st.upstream or 'none' }}</code> but the saved
+upstream is <code>{{ cfg.upstream or 'none' }}</code>. Restart it to apply.</div>
+{% endif %}
+
+<div class="proxy-top">
+    <section class="rollup-block">
+        <h3 class="panel-title">Settings</h3>
+        <form method="post" action="/proxy/settings" class="proxy-form">
+            <label>Upstream proxy <span class="surface-ref">(Burp; needs a restart)</span>
+                <input type="text" name="upstream" value="{{ cfg.upstream }}" placeholder="http://host.docker.internal:8080">
+            </label>
+            <label>Default action
+                <select name="default_action">
+                    <option value="allow" {% if cfg.default_action == 'allow' %}selected{% endif %}>Allow hosts no rule decides</option>
+                    <option value="block" {% if cfg.default_action == 'block' %}selected{% endif %}>Block them (scope allowlist)</option>
+                </select>
+            </label>
+            <label>Max body size (bytes)
+                <input type="number" name="max_body" min="0" value="{{ cfg.max_body }}">
+            </label>
+            <label class="proxy-check"><input type="checkbox" name="redact" value="1" {% if cfg.redact %}checked{% endif %}> Redact secrets before storing</label>
+            <label>Extra names to redact <span class="surface-ref">(headers, query/form fields, JSON keys; comma or space separated)</span>
+                <input type="text" name="redact_names" value="{{ cfg.redact_names|join(', ') }}" placeholder="x-tenant-key, ssn">
+            </label>
+            <button type="submit" class="action-btn primary">Save settings</button>
+            <p class="graph-hint">Rules and these settings apply to the next request without a restart.
+            {% if not cfg.saved %}Nothing saved yet: showing the defaults from the server environment.{% endif %}</p>
+        </form>
+    </section>
+    <section class="rollup-block">
+        <h3 class="panel-title">Add rule</h3>
+        <form method="post" action="/proxy/rules" class="proxy-form proxy-rule-form">
+            <label>Action
+                <select name="action" id="rule-action">
+                    <option value="block">Block (403 from the proxy)</option>
+                    <option value="allow">Allow (for the scope allowlist)</option>
+                    <option value="ignore">Ignore (proxy, don't record)</option>
+                    <option value="passthrough">Passthrough (don't intercept TLS)</option>
+                    <option value="set_header">Set request header</option>
+                    <option value="remove_header">Remove request header</option>
+                </select>
+            </label>
+            <label>Host <input type="text" name="host" placeholder="*.example.com" required></label>
+            <label>Path <input type="text" name="path" placeholder="/admin*  (optional)" data-not-for="passthrough"></label>
+            <label>Method
+                <select name="method" data-not-for="passthrough">
+                    {% for m in proxy.methods %}<option value="{{ m }}">{{ m or 'Any' }}</option>{% endfor %}
+                </select>
+            </label>
+            <label data-only-for="set_header remove_header">Header <input type="text" name="header" placeholder="X-Bug-Bounty"></label>
+            <label data-only-for="set_header">Value <input type="text" name="value" placeholder="handle@example"></label>
+            <label class="proxy-wide">Note <input type="text" name="note" placeholder="Why (optional)"></label>
+            <button type="submit" class="action-btn primary">Add rule</button>
+            <p class="graph-hint proxy-wide">Patterns are globs: <code>*.example.com</code> matches subdomains only, so add
+            <code>example.com</code> too for the apex. Decisions (allow / block / ignore / passthrough) take the first matching
+            rule; header rules all apply.</p>
+        </form>
+    </section>
+</div>
+
+<h3 class="panel-title surface-section-title">Rules</h3>
+{% if not cfg.rules %}
+<div class="empty-state">No rules: every host is {{ 'blocked (allowlist with nothing allowed)' if cfg.default_action == 'block' else 'proxied and recorded' }}.</div>
+{% else %}
+<table class="surface-matrix proxy-rules">
+    <thead><tr><th>Order</th><th>Rule</th><th>Action</th><th>Host</th><th>Path</th><th>Method</th><th>Header</th><th>Note</th><th></th></tr></thead>
+    <tbody>
+    {% for r in cfg.rules %}
+    <tr class="{{ '' if r.enabled else 'proxy-rule-off' }}">
+        <td class="surface-ref">
+            <form method="post" action="/proxy/rules/{{ r.id }}/move" class="inline-form">
+                <button type="submit" name="direction" value="up" class="action-btn subtle" {% if loop.first %}disabled{% endif %} title="Move up">↑</button>
+                <button type="submit" name="direction" value="down" class="action-btn subtle" {% if loop.last %}disabled{% endif %} title="Move down">↓</button>
+            </form>
+        </td>
+        <td class="surface-ref">{{ r.id }}</td>
+        <td><span class="cov-pill proxy-act-{{ r.action }}">{{ r.action|replace('_', ' ') }}</span></td>
+        <td><code>{{ r.host }}</code></td>
+        <td>{% if r.path %}<code>{{ r.path }}</code>{% else %}<span class="surface-ref">any</span>{% endif %}</td>
+        <td class="surface-ref">{{ r.method or 'any' }}</td>
+        <td>{% if r.header %}<code title="{{ r.value }}">{{ r.header }}{% if r.action == 'set_header' %}: {{ r.value|truncate(32) }}{% endif %}</code>{% endif %}</td>
+        <td class="surface-ref">{{ r.note }}</td>
+        <td class="proxy-rule-actions">
+            <form method="post" action="/proxy/rules/{{ r.id }}/toggle" class="inline-form">
+                <button type="submit" class="action-btn subtle">{{ 'Disable' if r.enabled else 'Enable' }}</button>
+            </form>
+            <form method="post" action="/proxy/rules/{{ r.id }}/delete" class="inline-form">
+                <button type="submit" class="action-btn subtle danger" onclick="return confirm('Delete rule {{ r.id }}?')">Delete</button>
+            </form>
+        </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+
+<div class="proxy-logs-head">
+    <h3 class="panel-title surface-section-title">Logs</h3>
+    <div class="proxy-tabs" role="tablist">
+        <button type="button" class="action-btn active" data-tab="flows">Traffic</button>
+        <button type="button" class="action-btn" data-tab="output">Recorder output</button>
+    </div>
+    <label class="graph-toggle"><input type="checkbox" id="proxy-live"> Live (every 5 s)</label>
+</div>
+
+<div class="proxy-tab" data-pane="flows">
+    <form class="report-filter-bar traffic-filter" id="proxy-flow-filter"
+          hx-get="/proxy/flows" hx-target="#proxy-flows" hx-trigger="submit, change">
+        <input type="text" name="host" placeholder="Host">
+        <input type="text" name="status" placeholder="Status" size="5">
+        <select name="capture">
+            <option value="">All captures</option>
+            {% for c in ['recorded', 'blocked', 'error', 'tls_failed', 'passthrough'] %}
+            <option value="{{ c }}">{{ c|replace('_', ' ') }}</option>
+            {% endfor %}
+        </select>
+        <input type="text" name="q" placeholder="URL contains">
+        <button type="submit" class="action-btn">Filter</button>
+    </form>
+    <div class="traffic-layout">
+        <div id="proxy-flows"
+             hx-get="/proxy/flows" hx-include="#proxy-flow-filter"
+             hx-trigger="every 5s [document.getElementById('proxy-live').checked]">
+            {% include "partials/proxy_flows.html" %}
+        </div>
+        <aside class="graph-drawer traffic-drawer" id="traffic-drawer">
+            <p class="graph-hint">Select a flow to see its request and response.</p>
+        </aside>
+    </div>
+</div>
+
+<div class="proxy-tab" data-pane="output" hidden>
+    <p class="graph-hint">The recorder container's own output: one line per proxied request, plus rule reloads and
+    delivery warnings from the addon.</p>
+    <pre class="traffic-pre proxy-output" id="proxy-output"
+         hx-get="/proxy/logs" hx-trigger="load, every 5s [document.getElementById('proxy-live').checked]">Loading…</pre>
+</div>
+
+<script src="/static/traffic_drawer.js"></script>
+<script>
+(function() {
+    // Tabs.
+    document.querySelectorAll('.proxy-tabs [data-tab]').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            document.querySelectorAll('.proxy-tabs [data-tab]').forEach(function(b) { b.classList.toggle('active', b === btn); });
+            document.querySelectorAll('.proxy-tab').forEach(function(p) { p.hidden = p.dataset.pane !== btn.dataset.tab; });
+        });
+    });
+    // Live toggle, remembered per browser.
+    var live = document.getElementById('proxy-live');
+    try { live.checked = localStorage.getItem('proxy-live') === '1'; } catch (e) {}
+    live.addEventListener('change', function() {
+        try { localStorage.setItem('proxy-live', live.checked ? '1' : '0'); } catch (e) {}
+    });
+    // Rule form: show only the fields the chosen action uses.
+    var action = document.getElementById('rule-action');
+    function sync() {
+        document.querySelectorAll('.proxy-rule-form [data-only-for]').forEach(function(f) {
+            f.hidden = f.dataset.onlyFor.split(' ').indexOf(action.value) < 0;
+        });
+        document.querySelectorAll('.proxy-rule-form [data-not-for]').forEach(function(f) {
+            f.disabled = f.dataset.notFor === action.value;
+            if (f.disabled) f.value = '';
+        });
+    }
+    action.addEventListener('change', sync);
+    sync();
+})();
+</script>
+{% endblock %}
