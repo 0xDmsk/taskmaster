@@ -21,6 +21,8 @@ from state.reporting import (
     list_findings,
     list_threat_models,
 )
+from state.exploration import frontier as exploration_frontier
+from state.exploration import get_graph as get_exploration_graph
 from state.surface import list_surface
 from state.traffic import list_flows
 from tools.request_reporting_docx import _REQUIRED_REPORT_FIELDS
@@ -121,6 +123,88 @@ def _suggest_asset_gaps(suggestions, surface):
                 f"{len(items)} {text}: {preview}.",
                 surface_refs=[i["ref"] for i in items[:20]],
             )
+
+
+def _suggest_exploration(suggestions, engagement_id):
+    """Planner prompts from the exploration graph (state/exploration.py)."""
+    graph = get_exploration_graph(engagement_id)
+    if not graph["nodes"]:
+        return
+    by_ref = {n["ref"]: n for n in graph["nodes"]}
+    todo = exploration_frontier(graph)
+
+    def titles(refs):
+        return ", ".join(f"{r} {by_ref[r]['title']}" for r in refs[:5])
+
+    if todo["open_hints"]:
+        _suggest(
+            suggestions,
+            "high",
+            "exploration_hints_open",
+            f"{len(todo['open_hints'])} operator hint(s) waiting: {titles(todo['open_hints'])}. "
+            "Act on them (new intents, re-prioritise) and mark them acknowledged or dismissed.",
+            exploration_refs=todo["open_hints"],
+        )
+    urgent = [r for r in todo["unpursued_intents"] if (by_ref[r]["priority"] or 0) >= 8]
+    if urgent:
+        _suggest(
+            suggestions,
+            "high",
+            "exploration_intent_urgent",
+            f"High-priority intent(s) with no work queued: {titles(urgent)}. Queue them with "
+            "intent_refs.",
+            exploration_refs=urgent,
+        )
+    rest = [r for r in todo["unpursued_intents"] if r not in urgent]
+    if rest:
+        _suggest(
+            suggestions,
+            "medium",
+            "exploration_intent_unpursued",
+            f"{len(rest)} open intent(s) have no execution pursuing them: {titles(rest)}. "
+            "Queue work with intent_refs, or drop the ones no longer worth it.",
+            exploration_refs=rest[:20],
+        )
+    if todo["finished_intents"]:
+        _suggest(
+            suggestions,
+            "medium",
+            "exploration_intent_finished",
+            f"All work for intent(s) {titles(todo['finished_intents'])} has finished. Record "
+            "what was learned as facts (answers / observed_in) and close each intent as done "
+            "or dead_end.",
+            exploration_refs=todo["finished_intents"],
+        )
+    if todo["stalled_goals"]:
+        _suggest(
+            suggestions,
+            "medium",
+            "exploration_goal_stalled",
+            f"Goal(s) with no live intent serving them: {titles(todo['stalled_goals'])}. Add "
+            "intents (go deep on 2-3 routes rather than wide), or mark the goal disproven / "
+            "abandoned.",
+            exploration_refs=todo["stalled_goals"],
+        )
+    if todo["dead_ends_to_recheck"]:
+        _suggest(
+            suggestions,
+            "low",
+            "exploration_dead_end_recheck",
+            f"Dead end(s) never re-checked: {titles(todo['dead_ends_to_recheck'])}. A "
+            "negative is worth one re-check with a different technique; then set "
+            "rechecked=true.",
+            exploration_refs=todo["dead_ends_to_recheck"],
+        )
+    if todo["inferred_facts_backing_claims"]:
+        _suggest(
+            suggestions,
+            "low",
+            "exploration_inferred_facts",
+            f"Inferred fact(s) back a goal or finding: "
+            f"{titles(todo['inferred_facts_backing_claims'])}. Confirm each with a "
+            "reproducible trigger and set provenance=observed, or the claim stays unproven.",
+            exploration_refs=todo["inferred_facts_backing_claims"],
+        )
 
 
 def handle_suggest_next_action(args):
@@ -416,6 +500,10 @@ def handle_suggest_next_action(args):
                     "reflects them.",
                     execution_ids=[e["execution_id"] for e in untagged][:20],
                 )
+
+    # --- Exploration graph (engagement-scoped only) -------------------------
+    if engagement_id:
+        _suggest_exploration(suggestions, engagement_id)
 
     suggestions.sort(key=lambda s: _PRIORITY_RANK.get(s["priority"], 9))
 

@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}{{ exploration.engagement.name }} — Exploration{% endblock %}
+{% block content %}
+{% set eng = exploration.engagement %}
+{% set todo = exploration.frontier %}
+<div class="page-heading">
+    <div class="engagement-title-block">
+        <a class="breadcrumb" href="/reporting/engagements/{{ eng.engagement_id }}">&larr; {{ eng.name }}</a>
+        <h2 class="page-title">Exploration</h2>
+        <div class="engagement-card-meta">
+            <span>{{ exploration.groups.goal|length }} goals</span>
+            <span>{{ exploration.groups.intent|length }} intents</span>
+            <span>{{ exploration.groups.fact|length }} facts</span>
+            <span>{{ exploration.groups.hint|length }} hints</span>
+        </div>
+    </div>
+    <div class="page-actions">
+        <a class="action-btn" href="/reporting/engagements/{{ eng.engagement_id }}/surface">Surface Coverage</a>
+        <a class="action-btn" href="/reporting/engagements/{{ eng.engagement_id }}/traffic">Traffic</a>
+    </div>
+</div>
+
+{% if message %}<div class="flash success">{{ message }}</div>{% endif %}
+{% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+
+<div class="exploration-top">
+    <section class="rollup-block exploration-frontier">
+        <h3 class="panel-title">Frontier</h3>
+        {% set rows = [
+            ('Open goals', todo.open_goals),
+            ('Stalled goals (no live intent)', todo.stalled_goals),
+            ('Intents with no work queued', todo.unpursued_intents),
+            ('Intents whose work finished', todo.finished_intents),
+            ('Dead ends to re-check once', todo.dead_ends_to_recheck),
+            ('Operator hints waiting', todo.open_hints),
+            ('Inferred facts backing claims', todo.inferred_facts_backing_claims),
+        ] %}
+        <dl class="detail-list">
+            {% for label, refs in rows %}
+            <dt>{{ label }}</dt>
+            <dd>{% if refs %}{% for r in refs %}<a class="badge" href="#node-{{ r }}">{{ r }}</a> {% endfor %}{% else %}<span class="surface-ref">—</span>{% endif %}</dd>
+            {% endfor %}
+        </dl>
+    </section>
+    <section class="rollup-block exploration-steer">
+        <h3 class="panel-title">Steer</h3>
+        <p class="graph-hint">Hints and urgent intents go to the planning LLM through
+        <code>suggest_next_action</code> and <code>get_exploration_graph</code>.</p>
+        <form method="post" action="/reporting/engagements/{{ eng.engagement_id }}/exploration/nodes" class="exploration-form">
+            <select name="kind">
+                <option value="hint">Hint</option>
+                <option value="intent">Intent</option>
+                <option value="goal">Goal</option>
+            </select>
+            <select name="priority" title="Intent priority">
+                <option value="9">Priority 9 (urgent)</option>
+                <option value="10">Priority 10</option>
+                <option value="8">Priority 8</option>
+                <option value="5">Priority 5</option>
+            </select>
+            <input type="text" name="title" placeholder="e.g. The /v1 API still accepts the old JWT signing key" required>
+            <textarea name="detail" rows="2" placeholder="Detail (optional)"></textarea>
+            <button type="submit" class="action-btn primary">Add</button>
+        </form>
+    </section>
+</div>
+
+<section class="workspace-graph" id="dual-graph">
+    <div class="graph-head">
+        <h3 class="panel-title">Assets ⟷ Exploration</h3>
+        <span class="graph-stats" data-graph="stats">Loading…</span>
+        <label class="graph-toggle"><input type="checkbox" data-graph="gaps" checked> Highlight gaps</label>
+        <button type="button" class="action-btn" data-graph="fit">Fit</button>
+        <button type="button" class="action-btn" data-graph="expand" title="Full-window view (Esc to close)">Expand</button>
+    </div>
+    <div class="graph-legend">
+        <span><i class="lg-network"></i>Asset tree (left)</span>
+        <span><i class="lg-goal"></i>Goal</span>
+        <span><i class="lg-x-intent"></i>Intent</span>
+        <span><i class="lg-x-fact"></i>Fact (dashed = inferred)</span>
+        <span><i class="lg-x-hint"></i>Hint</span>
+        <span><i class="lg-gap"></i>Gap</span>
+        <span class="lg-edge lg-targets">targets / about (anchor)</span>
+        <span class="lg-edge lg-evidences">serves</span>
+        <span class="lg-edge lg-tested_by">pursued by</span>
+    </div>
+    <div class="graph-body">
+        <div class="graph-canvas" data-graph="canvas"></div>
+        <aside class="graph-drawer" data-graph="drawer"><p class="graph-hint">Click a node for details.</p></aside>
+    </div>
+</section>
+
+{% for kind, title in [('goal', 'Goals'), ('intent', 'Intents'), ('fact', 'Facts'), ('hint', 'Hints')] %}
+{% if exploration.groups[kind] %}
+<h3 class="panel-title surface-section-title">{{ title }}</h3>
+<table class="surface-matrix exploration-table">
+    <thead><tr><th>Ref</th><th>{{ title[:-1] }}</th>{% if kind == 'intent' %}<th>Priority</th>{% endif %}{% if kind == 'fact' %}<th>Provenance</th>{% endif %}<th>Links</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for n in exploration.groups[kind] %}
+    <tr id="node-{{ n.ref }}">
+        <td class="surface-ref">{{ n.ref }}</td>
+        <td title="{{ n.detail }}">{{ n.title }}{% if n.created_by == 'operator' %} <span class="badge">operator</span>{% endif %}</td>
+        {% if kind == 'intent' %}<td class="cov-cell">{{ n.priority }}{% if n.rechecked %} <span class="surface-ref">re-checked</span>{% endif %}</td>{% endif %}
+        {% if kind == 'fact' %}<td><span class="cov-pill {{ 'cov-tested' if n.provenance == 'observed' else 'cov-unverified' }}">{{ n.provenance }}</span></td>{% endif %}
+        <td class="surface-ref">{% for l in n.links %}{{ l.rel|replace('_', ' ') }} {{ l.ref or (l.id[:12] ~ ('…' if l.id|length > 12 else '')) }}{% if l.status %} ({{ l.status|lower }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</td>
+        <td><span class="cov-pill cov-{{ n.status }}">{{ n.status|replace('_', ' ') }}</span></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+{% endfor %}
+{% if not exploration.total %}
+<div class="empty-state">No exploration graph yet. The planning LLM builds it with
+<code>add_exploration_node</code> (goals, intents, facts); add a hint above to steer it.</div>
+{% endif %}
+
+{% include "partials/graph_libs.html" %}
+<script>
+(function() {
+    var graph = EvidenceGraph.mount(document.getElementById('dual-graph'),
+                                    {engagementId: '{{ eng.engagement_id }}', dual: true});
+    if (graph) graph.load('/api/reporting/engagements/{{ eng.engagement_id }}/exploration/graph');
+})();
+</script>
+{% endblock %}

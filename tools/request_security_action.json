@@ -93,6 +93,13 @@
           "type": "string"
         },
         "description": "Optional surface items this action tests: EP-n / FN-n / asset (HOST-n, SVC-n, APP-n, ...) refs from list_surface_items, or endpoint strings like 'GET /api/v1/users/search' (created if new; a full URL or a path resolved against the target host). Each is linked to this execution as 'tested', so the engagement's coverage matrix shows it in progress and then tested. Requires engagement_id. An unknown EP-n/FN-n ref rejects the request."
+      },
+      "intent_refs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Optional exploration intents (I-n from get_exploration_graph) this action pursues. Each gets a pursued_by link to the execution and moves from open to in_progress, so the exploration graph shows which work serves which goal. Requires engagement_id. An unknown I-n rejects the request."
       }
     }
   }

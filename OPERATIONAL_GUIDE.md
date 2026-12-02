@@ -42,7 +42,10 @@ Standard cycle for every unit of work:
    For engagement work, also feed the **surface inventory**: report mapped endpoints in
    the envelope (`emit_endpoints()` in python actions) and pass `surface_refs` when
    queuing tests and creating findings (see "Surface inventory").
-6. **Cleanup** — `cleanup_agents` once a phase/target is done.
+6. **Plan in the exploration graph** — for engagement work, record goals, the intents
+   you pursue (`intent_refs` when queuing) and the facts you learn, and close intents as
+   done / dead_end (see "Exploration graph"). `suggest_next_action` reads it back.
+7. **Cleanup** — `cleanup_agents` once a phase/target is done.
 
 Queuing does **not** provision a worker. `request_security_action` returns QUEUED;
 you must spawn (or reuse) an agent before anything runs.
@@ -267,6 +270,39 @@ hosts with nothing mapped under them (probe / port-scan them), apps with no endp
 (`traffic_capture_gaps`), and enumeration / exploitation work not linked to any surface
 item.
 
+## Exploration graph (goals, intents, facts, hints)
+
+The surface inventory is the **asset graph** — what exists. The exploration graph is
+the **planning graph** beside it — what you are trying to prove and what you have
+learned. You are the planner: write it as you go, read it back before deciding what
+to do (`get_exploration_graph`, `suggest_next_action`).
+
+- **Goals** (`G-n`) — what the engagement must prove ("read another tenant's
+  invoices", "RCE on the build server"). Recon is never a goal in itself. Close as
+  `proven` (link `proven_by` a fact or finding), `disproven` or `abandoned`.
+- **Intents** (`I-n`) — directions to explore, each `serves` a goal and `targets` the
+  surface items it is about. Priority 1-10; 8-10 is urgent (operator intents land
+  there). Pass `intent_refs` on `request_security_action` so the execution is linked
+  (`pursued_by`) and the intent moves to `in_progress`. When its work finishes, record
+  facts and close it `done` or `dead_end`. **Go deep, not wide:** a few live routes per
+  goal, chained with `follows`, beat a broad fan of shallow intents. **Re-check a
+  negative once** with a different technique, then set `rechecked=true`.
+- **Facts** (`F-n`) — what you learned: `answers` an intent, is `about` a surface item,
+  `observed_in` an execution, `supports` a goal or finding. Provenance matters:
+  `observed` = seen in output or recorded traffic; `inferred` = a CVE/version match, a
+  guess from naming. **A finding needs an observed fact with a reproducible trigger;**
+  a version match alone stays inferred. Promote a fact to observed once confirmed.
+- **Hints** (`H-n`) — operator input, often added from the dashboard's Exploration
+  page together with urgent intents. Treat open hints first, then mark them
+  `acknowledged` or `dismissed`.
+
+`targets` and `about` are the **anchors** between the two graphs: each surface item
+reports `exploration = {intents by status, facts}`, and the dashboard's dual view shows
+apps and services nothing is aimed at as unexplored. `suggest_next_action` turns the
+graph into prompts: open hints and urgent unpursued intents (high), unpursued intents,
+finished intents to close, stalled goals (medium), dead ends to re-check and inferred
+facts backing claims (low).
+
 ## Recorded traffic (recording proxy)
 
 `spawn_agent(record_traffic=true)` routes the agent through Taskmaster's recording proxy:
@@ -317,6 +353,8 @@ need to evidence; it costs nothing to the agent.
   deciding what to do next.
 - **Surface inventory:** `upsert_surface_items`, `list_surface_items` (+ `surface_refs` on
   `request_security_action` / `request_batch` / report-finding tools).
+- **Exploration graph:** `add_exploration_node`, `update_exploration_node`,
+  `get_exploration_graph` (+ `intent_refs` on `request_security_action`).
 - **Recorded traffic:** `list_traffic`, `get_traffic_flow`, `recorder_status`
   (+ `record_traffic` on `spawn_agent`; the recorder itself calls the `record_traffic` tool).
 - **Reporting:** `create_reporting_engagement`, `list_reporting_engagements`,

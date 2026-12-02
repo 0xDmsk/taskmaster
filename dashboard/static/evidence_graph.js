@@ -18,17 +18,28 @@
     var REL = {runs: '#484f58', depends_on: '#8b949e', evidences: '#3fb950',
                proves: '#f85149', impacts: '#d2a8ff', discovers: '#39c5cf',
                tested_by: '#a371f7', affects: '#f85149', contains: '#484f58',
-               abused_in: '#d29922', resolves_to: '#484f58'};
+               abused_in: '#d29922', resolves_to: '#484f58',
+               serves: '#3fb950', follows: '#d29922', targets: '#f778ba', about: '#f778ba',
+               pursued_by: '#a371f7', answers: '#39c5cf', observed_in: '#39c5cf',
+               supports: '#f85149', proven_by: '#f85149', suggests: '#f778ba'};
     var FLAG_TEXT = {
         no_execution: 'No execution linked as evidence (source_execution_id / evidence).',
         unevidenced: 'High/Critical attack path with no linked execution or finding.',
         no_interpretation: 'Completed without an interpretation.',
         untagged: 'Linked from the report but not tagged to this engagement.',
         untested: 'Mapped but never tested.',
+        unexplored: 'No intent targets this and no fact is about it yet.',
+        stalled: 'Open goal with no live intent serving it.',
+        unpursued: 'Open intent with no execution pursuing it.',
+        open_hint: 'Operator hint not yet acknowledged.',
+        inferred_claim: 'Inferred fact backing a goal or finding; confirm it.',
         unverified: 'Claimed tested by a recorded execution that never requested it.'
     };
 
+    var EXPLORATION = {goal: '#3fb950', intent: '#d29922', fact: '#39c5cf', hint: '#f778ba'};
+
     function nodeColor(n) {
+        if (n.exploration) return EXPLORATION[n.kind] || '#8b949e';
         if (n.kind === 'execution') return STATUS[n.status] || '#8b949e';
         if (n.kind === 'finding') return SEVERITY[n.severity] || '#8b949e';
         if (n.kind === 'attack_path') return '#d29922';
@@ -53,6 +64,11 @@
         {selector: 'node[kind = "endpoint"]', style: {'shape': 'tag', 'font-family': 'monospace'}},
         {selector: 'node[kind = "functionality"]', style: {'shape': 'barrel', 'font-weight': 600}},
         {selector: 'node[?asset]', style: {'shape': 'hexagon', 'font-family': 'monospace', 'width': 170}},
+        {selector: 'node[?exploration][kind = "goal"]', style: {'shape': 'star', 'width': 70, 'height': 70, 'text-valign': 'bottom', 'text-margin-y': 6}},
+        {selector: 'node[?exploration][kind = "intent"]', style: {'shape': 'round-diamond', 'width': 200, 'height': 56}},
+        {selector: 'node[?exploration][kind = "fact"][provenance = "inferred"]', style: {'border-style': 'dashed'}},
+        {selector: 'node[?exploration][kind = "hint"]', style: {'shape': 'round-tag'}},
+        {selector: 'node[?exploration][status = "done"], node[?exploration][status = "dead_end"], node[?exploration][status = "dropped"], node[?exploration][status = "retracted"], node[?exploration][status = "dismissed"], node[?exploration][status = "abandoned"], node[?exploration][status = "disproven"]', style: {'opacity': 0.55}},
         {selector: 'node[?focus]', style: {'border-width': 5, 'background-color': '#2a1f3d'}},
         {selector: '.gap', style: {
             'background-color': '#3d1d1f', 'border-style': 'dashed',
@@ -94,11 +110,34 @@
         /* Dagre for everything with an edge; isolated nodes (typically unbacked
            findings) go in a grid underneath, so a long tail of loose nodes doesn't
            stretch rank 0 and shrink the real chains to nothing. */
+        /* Dual view: the asset tree and the exploration graph are laid out
+           separately side by side, so anchor edges read as links between them. */
+        function dualLayout(visible) {
+            var left = visible.filter(function(el) {
+                return el.isNode() ? el.data('side') === 'assets'
+                    : el.source().data('side') === 'assets' && el.target().data('side') === 'assets';
+            });
+            var right = visible.filter(function(el) {
+                return el.isNode() ? el.data('side') !== 'assets'
+                    : el.source().data('side') !== 'assets' && el.target().data('side') !== 'assets';
+            });
+            var x = 0;
+            [left, right].forEach(function(part) {
+                if (part.nodes().empty()) return;
+                part.layout({name: 'dagre', rankDir: 'LR', nodeSep: 14, rankSep: 60, animate: false}).run();
+                var bb = part.nodes().boundingBox();
+                part.nodes().shift({x: x - bb.x1, y: -bb.y1});
+                x += bb.w + 260;
+            });
+            cy.fit(visible, 30);
+        }
+
         function layout() {
             var visible = cy.elements().filter(function(el) { return el.style('display') !== 'none'; });
             var isolated = visible.nodes().filter(function(n) {
                 return n.connectedEdges().filter(function(e) { return e.style('display') !== 'none'; }).empty();
             });
+            if (opts.dual) { dualLayout(visible); return; }
             var linked = visible.not(isolated);
             var y = 0, x = 0, width = 1200;
             if (linked.nonempty()) {
@@ -120,8 +159,12 @@
             var h = document.createElement('h4'); h.textContent = d.label;
             drawer.appendChild(h);
             var dl = document.createElement('dl'); dl.className = 'detail-list';
-            row(dl, 'Kind', d.kind.replace('_', ' '));
-            if (d.kind === 'execution') {
+            row(dl, 'Kind', (d.exploration ? 'exploration ' : '') + d.kind.replace('_', ' '));
+            if (d.exploration) {
+                row(dl, 'Ref', d.ref); row(dl, 'Title', d.title); row(dl, 'Status', d.status);
+                row(dl, 'Priority', d.priority); row(dl, 'Provenance', d.provenance);
+                row(dl, 'Detail', d.detail);
+            } else if (d.kind === 'execution') {
                 row(dl, 'Status', d.status); row(dl, 'Phase', d.phase);
                 row(dl, 'Target', d.target); row(dl, 'Created', d.created_at);
                 row(dl, 'Execution ID', d.execution_id);

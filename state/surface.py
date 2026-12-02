@@ -826,6 +826,20 @@ def list_surface(engagement_id: str) -> list[dict]:
                 (engagement_id,),
             ).fetchall()
         }
+        anchor_rows = conn.execute(
+            "SELECT l.target_id, l.rel, n.status FROM exploration_links l "
+            "JOIN exploration_nodes n ON n.node_id = l.node_id "
+            "WHERE n.engagement_id = ? AND l.target_type = 'surface' "
+            "AND l.rel IN ('targets', 'about')",
+            (engagement_id,),
+        ).fetchall()
+    anchors: dict[str, dict] = {}
+    for row in anchor_rows:
+        entry = anchors.setdefault(row["target_id"], {"intents": {}, "facts": 0})
+        if row["rel"] == "targets":
+            entry["intents"][row["status"]] = entry["intents"].get(row["status"], 0) + 1
+        elif row["status"] == "active":
+            entry["facts"] += 1
     requests: dict[tuple, int] = {}
     for row in traffic_rows:
         requests[(row["surface_item_id"], row["execution_id"])] = row["n"]
@@ -859,6 +873,8 @@ def list_surface(engagement_id: str) -> list[dict]:
         item["phase_counts"] = {p: len(ids) for p, ids in phases.items()}
         item["endpoint_count"] = endpoint_children.get(item["item_id"], 0)
         item["requests"] = item_requests.get(item["item_id"], 0)
+        # Exploration anchors: intents aimed here (by status), facts learned here.
+        item["exploration"] = anchors.get(item["item_id"], {"intents": {}, "facts": 0})
         # Claimed tested (surface_refs) by an execution that was recorded but
         # never sent a request here: the claim isn't backed by traffic.
         item["unverified_tests"] = sorted(

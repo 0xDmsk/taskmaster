@@ -1834,3 +1834,15 @@ body.graph-overlay-open { overflow: hidden; }
 .traffic-pager { display: flex; gap: 0.75rem; align-items: center; justify-content: center; margin: 0.75rem 0; }
 @media (max-width: 900px) { .traffic-layout { grid-template-columns: 1fr; } .traffic-drawer { position: static; max-height: none; } }
 .cov-pill.cov-unverified { background: rgba(210, 153, 34, 0.15); color: #d29922; border: 1px dashed #d29922; }
+
+/* --- Exploration (engagement_exploration.html) --- */
+.exploration-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; margin-bottom: 1rem; }
+.exploration-form { display: grid; grid-template-columns: auto auto 1fr; gap: 0.5rem; }
+.exploration-form textarea { grid-column: 1 / -1; }
+.exploration-form button { justify-self: start; }
+.exploration-table td { vertical-align: top; }
+.graph-legend .lg-x-intent { border-color: #d29922; transform: rotate(45deg) scale(0.8); }
+.graph-legend .lg-x-fact { border-color: #39c5cf; }
+.graph-legend .lg-x-hint { border-color: #f778ba; }
+.graph-legend .lg-targets::before { border-color: #f778ba; }
+@media (max-width: 900px) { .exploration-top { grid-template-columns: 1fr; } .exploration-form { grid-template-columns: 1fr; } }

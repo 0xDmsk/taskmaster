@@ -64,6 +64,15 @@ REQUEST_SECURITY_ACTION_SCHEMA = {
                 "endpoints like 'GET /api/x'. Requires engagement_id."
             ),
         },
+        "intent_refs": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Optional exploration intents (I-n) this action pursues. Each gets a "
+                "pursued_by link to the execution and moves from open to in_progress. "
+                "Requires engagement_id."
+            ),
+        },
     },
 }
 
@@ -259,6 +268,20 @@ def handle_request(payload):
         except ValueError as exc:
             return {"error": "Invalid surface_refs", "details": str(exc)}
 
+    intent_refs = payload.get("intent_refs") or []
+    if intent_refs:
+        if not engagement_id:
+            return {
+                "error": "intent_refs requires engagement_id",
+                "details": "Exploration intents belong to an engagement; pass engagement_id.",
+            }
+        from state.exploration import validate_intent_refs
+
+        try:
+            validate_intent_refs(engagement_id, intent_refs)
+        except ValueError as exc:
+            return {"error": "Invalid intent_refs", "details": str(exc)}
+
     # 6. Create execution
     execution_id = str(uuid.uuid4())
 
@@ -275,6 +298,11 @@ def handle_request(payload):
         from state.surface import link_surface
 
         link_surface([i["item_id"] for i in surface_items], "tested", execution_id=execution_id)
+    linked_intents = []
+    if intent_refs:
+        from state.exploration import link_execution_to_intents
+
+        linked_intents = link_execution_to_intents(engagement_id, intent_refs, execution_id)
 
     # 7. Audit Logging
     from audit.audit_manager import log_event, update_report
@@ -298,6 +326,8 @@ def handle_request(payload):
 
     if surface_items:
         result["surface_refs"] = [i["ref"] for i in surface_items]
+    if linked_intents:
+        result["intent_refs"] = linked_intents
 
     if warnings:
         result["platform_warnings"] = [

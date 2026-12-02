@@ -442,6 +442,41 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_links_unique
 CREATE INDEX IF NOT EXISTS idx_surface_links_execution ON surface_links (execution_id);
 CREATE INDEX IF NOT EXISTS idx_surface_links_finding ON surface_links (finding_id);
 
+-- Exploration graph (state/exploration.py): goals / intents / facts / hints per
+-- engagement, and typed links to each other, surface items (anchors),
+-- executions and findings. target_id is a node_id, item_id, execution_id or
+-- finding_id depending on target_type; cleanup on delete is done in code.
+CREATE TABLE IF NOT EXISTS exploration_nodes (
+    node_id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    provenance TEXT,
+    priority INTEGER,
+    rechecked INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT,
+    FOREIGN KEY (engagement_id) REFERENCES engagements (engagement_id) ON DELETE CASCADE,
+    UNIQUE (engagement_id, ref)
+);
+CREATE TABLE IF NOT EXISTS exploration_links (
+    link_id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL,
+    rel TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (node_id) REFERENCES exploration_nodes (node_id) ON DELETE CASCADE,
+    UNIQUE (node_id, rel, target_type, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_exploration_links_target
+    ON exploration_links (target_type, target_id);
+
 -- Recorded HTTP traffic from the recording proxy (state/traffic.py). Bodies are
 -- files under <runtime>/traffic/; headers are JSON [[name, value], ...].
 CREATE TABLE IF NOT EXISTS traffic_flows (

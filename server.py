@@ -50,6 +50,11 @@ from tools.update_threat_model_entry import handle_update_threat_model_entry
 from tools.delete_threat_model_entry import handle_delete_threat_model_entry
 from tools.export_threat_model_markdown import handle_export_threat_model_markdown
 from tools.upsert_surface_items import handle_upsert_surface_items
+from tools.exploration import (
+    handle_add_exploration_node,
+    handle_get_exploration_graph,
+    handle_update_exploration_node,
+)
 from tools.traffic import (
     handle_get_traffic_flow,
     handle_list_traffic,
@@ -1108,6 +1113,145 @@ TOOLS = {
                     ],
                 },
                 "include_evidence": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    "add_exploration_node": {
+        "description": (
+            "Add a node to the engagement's exploration graph — the planning side that "
+            "sits beside the asset tree. Kinds: goal (G-n: what to prove; recon is never "
+            "a goal), intent (I-n: a direction to explore, priority 1-10, 8-10 = urgent), "
+            "fact (F-n: something learned; provenance 'observed' = seen in output or "
+            "traffic, 'inferred' = CVE/version match or guess — only observed facts with a "
+            "reproducible trigger should back a finding), hint (H-n: operator input). "
+            "Links (rel → target): intent serves goal, follows intent, targets surface "
+            "item, pursued_by execution; fact answers intent, about surface item, "
+            "observed_in execution, supports goal/finding; goal proven_by fact/finding; "
+            "hint suggests goal/intent/surface item. 'targets' and 'about' anchor the "
+            "exploration graph to assets/endpoints and drive their exploration coverage."
+        ),
+        "handler": handle_add_exploration_node,
+        "inputSchema": {
+            "type": "object",
+            "required": ["engagement_id", "kind", "title"],
+            "properties": {
+                "engagement_id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["goal", "intent", "fact", "hint"]},
+                "title": {"type": "string"},
+                "detail": {"type": "string"},
+                "status": {
+                    "type": "string",
+                    "description": (
+                        "goal: open|proven|disproven|abandoned; intent: open|in_progress|"
+                        "done|dead_end|dropped; fact: active|retracted; hint: open|"
+                        "acknowledged|dismissed. Defaults to the first."
+                    ),
+                },
+                "provenance": {"type": "string", "enum": ["observed", "inferred"]},
+                "priority": {"type": "integer", "minimum": 1, "maximum": 10},
+                "links": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["rel"],
+                        "properties": {
+                            "rel": {"type": "string"},
+                            "ref": {
+                                "type": "string",
+                                "description": (
+                                    "G-n / I-n / F-n / H-n, a surface ref (EP-n, APP-n, "
+                                    "HOST-n, ...) or endpoint string, an execution_id, or "
+                                    "a finding_id."
+                                ),
+                            },
+                            "execution_id": {"type": "string"},
+                            "finding_id": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+    "update_exploration_node": {
+        "description": (
+            "Update an exploration node by ref: status (close an intent as done / "
+            "dead_end, mark a goal proven), detail, priority, provenance (promote an "
+            "inferred fact to observed once confirmed), rechecked=true after re-checking "
+            "a dead end once, and add_links / remove_links."
+        ),
+        "handler": handle_update_exploration_node,
+        "inputSchema": {
+            "type": "object",
+            "required": ["engagement_id", "ref"],
+            "properties": {
+                "engagement_id": {"type": "string"},
+                "ref": {"type": "string"},
+                "title": {"type": "string"},
+                "detail": {"type": "string"},
+                "status": {"type": "string"},
+                "provenance": {"type": "string", "enum": ["observed", "inferred"]},
+                "priority": {"type": "integer", "minimum": 1, "maximum": 10},
+                "rechecked": {"type": "boolean"},
+                "add_links": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["rel"],
+                        "properties": {
+                            "rel": {"type": "string"},
+                            "ref": {
+                                "type": "string",
+                                "description": (
+                                    "G-n / I-n / F-n / H-n, a surface ref (EP-n, APP-n, "
+                                    "HOST-n, ...) or endpoint string, an execution_id, or "
+                                    "a finding_id."
+                                ),
+                            },
+                            "execution_id": {"type": "string"},
+                            "finding_id": {"type": "string"},
+                        },
+                    },
+                },
+                "remove_links": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["rel"],
+                        "properties": {
+                            "rel": {"type": "string"},
+                            "ref": {
+                                "type": "string",
+                                "description": (
+                                    "G-n / I-n / F-n / H-n, a surface ref (EP-n, APP-n, "
+                                    "HOST-n, ...) or endpoint string, an execution_id, or "
+                                    "a finding_id."
+                                ),
+                            },
+                            "execution_id": {"type": "string"},
+                            "finding_id": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+    "get_exploration_graph": {
+        "description": (
+            "Read the engagement's exploration graph: every goal / intent / fact / hint "
+            "with its links, per-kind status counts, and the frontier — open and "
+            "stalled goals (no live intent serving them), unpursued intents by "
+            "priority, in-progress intents whose executions all finished (record facts "
+            "and close them), dead ends not yet re-checked, open operator hints, and "
+            "inferred facts backing a goal or finding. Read it before planning work."
+        ),
+        "handler": handle_get_exploration_graph,
+        "inputSchema": {
+            "type": "object",
+            "required": ["engagement_id"],
+            "properties": {
+                "engagement_id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["goal", "intent", "fact", "hint"]},
+                "include_closed": {"type": "boolean", "default": True},
             },
         },
     },

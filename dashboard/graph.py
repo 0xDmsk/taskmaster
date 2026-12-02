@@ -391,3 +391,130 @@ def get_surface_lineage_graph(engagement_id, item_id):
             "flagged": sum(1 for n in node_list if n["flags"]),
         },
     }
+
+
+def _exploration_node(node, todo):
+    flags = []
+    ref = node["ref"]
+    if ref in todo["stalled_goals"]:
+        flags.append("stalled")
+    if ref in todo["unpursued_intents"]:
+        flags.append("unpursued")
+    if ref in todo["open_hints"]:
+        flags.append("open_hint")
+    if ref in todo["inferred_facts_backing_claims"]:
+        flags.append("inferred_claim")
+    return {
+        "id": f"exn:{node['node_id']}",
+        "kind": node["kind"],
+        "exploration": True,
+        "side": "exploration",
+        "label": f"{ref} {_short(node['title'], 50)}",
+        "ref": ref,
+        "title": node["title"],
+        "detail": node.get("detail"),
+        "status": node["status"],
+        "provenance": node.get("provenance"),
+        "priority": node.get("priority"),
+        "flags": flags,
+    }
+
+
+def get_dual_graph(engagement_id):
+    """Asset tree beside the exploration graph, joined by anchors; None if unknown.
+
+    Left (``side = "assets"``): domains, hosts, IPs, services and apps, plus the
+    endpoints that are anchored or vulnerable (all endpoints would swamp it).
+    Right (``side = "exploration"``): goals, intents, facts and hints with the
+    executions and findings they link to. ``targets`` / ``about`` edges cross
+    between the two. Apps and services nothing is aimed at are flagged
+    ``unexplored``: that is the coverage map the anchors drive.
+    """
+    from state.exploration import frontier, get_graph
+
+    if not get_engagement(engagement_id):
+        return None
+    surface = {i["item_id"]: i for i in _with_ip_ids(list_surface(engagement_id))}
+    exploration = get_graph(engagement_id)
+    todo = frontier(exploration)
+
+    nodes: dict[str, dict] = {}
+    edges: dict[tuple, dict] = {}
+
+    def add_edge(src, dst, rel):
+        if src in nodes and dst in nodes and src != dst:
+            edges.setdefault((src, dst, rel), {"source": src, "target": dst, "rel": rel})
+
+    anchored = {
+        link["id"]
+        for node in exploration["nodes"]
+        for link in node["links"]
+        if link["type"] == "surface"
+    }
+    for item in surface.values():
+        if item["kind"] in ASSET_KINDS or (
+            item["kind"] == "endpoint"
+            and (item["item_id"] in anchored or item["status"] == "vulnerable")
+        ):
+            node = _surface_node(item)
+            node["side"] = "assets"
+            explored = item.get("exploration") or {}
+            if (
+                item["kind"] in ("app", "service")
+                and not explored.get("intents")
+                and not explored.get("facts")
+            ):
+                node["flags"].append("unexplored")
+            nodes[node["id"]] = node
+    for item in surface.values():
+        node_id = _surface_id(item)
+        if node_id not in nodes:
+            continue
+        if item.get("parent_id") and surface.get(item["parent_id"], {}).get("kind") in ASSET_KINDS:
+            add_edge(_surface_id(surface[item["parent_id"]]), node_id, "contains")
+        if item.get("app_id"):
+            add_edge(f"surface:{item['app_id']}", node_id, "contains")
+        for ip_id in item.get("ip_ids", []):
+            add_edge(node_id, f"surface:{ip_id}", "resolves_to")
+
+    all_execs = {e["execution_id"]: e for e in load_executions()}
+    findings = {f["finding_id"]: f for f in list_findings(engagement_id=engagement_id)}
+    by_node_id = {n["node_id"]: n for n in exploration["nodes"]}
+    for node in exploration["nodes"]:
+        nodes[f"exn:{node['node_id']}"] = _exploration_node(node, todo)
+    for node in exploration["nodes"]:
+        src = f"exn:{node['node_id']}"
+        for link in node["links"]:
+            if link["type"] == "node" and link["id"] in by_node_id:
+                dst = f"exn:{link['id']}"
+            elif link["type"] == "surface":
+                item = surface.get(link["id"])
+                if not item:
+                    continue
+                dst = _surface_id(item)
+                if dst not in nodes:  # an anchored functionality, say
+                    nodes[dst] = {**_surface_node(item), "side": "assets"}
+            elif link["type"] == "execution" and link["id"] in all_execs:
+                dst = f"exec:{link['id']}"
+                if dst not in nodes:
+                    nodes[dst] = {**_execution_node(all_execs[link["id"]]), "side": "exploration"}
+            elif link["type"] == "finding" and link["id"] in findings:
+                dst = f"finding:{link['id']}"
+                if dst not in nodes:
+                    nodes[dst] = {**_finding_node(findings[link["id"]]), "side": "exploration"}
+            else:
+                continue
+            add_edge(src, dst, link["rel"])
+
+    node_list = list(nodes.values())
+    return {
+        "engagement_id": engagement_id,
+        "nodes": node_list,
+        "edges": list(edges.values()),
+        "frontier": todo,
+        "stats": {
+            "nodes": len(node_list),
+            "edges": len(edges),
+            "flagged": sum(1 for n in node_list if n["flags"]),
+        },
+    }

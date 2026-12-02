@@ -778,3 +778,25 @@ def get_engagement_traffic(engagement_id, filters, offset=0):
         ),
         "prev_offset": max(0, offset - TRAFFIC_PAGE_SIZE) if offset else None,
     }
+
+
+def get_engagement_exploration(engagement_id):
+    """Exploration page payload: nodes grouped by kind, plus the frontier."""
+    from state.exploration import KINDS, frontier, get_graph
+
+    engagement = get_engagement(engagement_id)
+    if not engagement:
+        return None
+    graph = get_graph(engagement_id)
+    groups = {kind: [] for kind in KINDS}
+    for node in graph["nodes"]:
+        groups[node["kind"]].append(node)
+    groups["intent"].sort(
+        key=lambda n: (n["status"] not in ("open", "in_progress"), -(n["priority"] or 0))
+    )
+    return {
+        "engagement": engagement,
+        "groups": groups,
+        "frontier": frontier(graph),
+        "total": len(graph["nodes"]),
+    }

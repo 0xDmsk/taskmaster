@@ -113,6 +113,11 @@ ROUTER.add(
     "api_surface_lineage_graph",
 )
 ROUTER.add("GET", r"/api/traffic/(?P<flow_id>[^/]+)", "api_traffic_flow")
+ROUTER.add(
+    "GET",
+    r"/api/reporting/engagements/(?P<engagement_id>[^/]+)/exploration/graph",
+    "api_exploration_graph",
+)
 ROUTER.add("GET", r"/overview", "page_overview")
 ROUTER.add("GET", r"/executions", "page_executions")
 ROUTER.add("GET", r"/targets", "page_targets")
@@ -124,6 +129,11 @@ ROUTER.add(
 )
 ROUTER.add(
     "GET", r"/reporting/engagements/(?P<engagement_id>[^/]+)/traffic", "page_engagement_traffic"
+)
+ROUTER.add(
+    "GET",
+    r"/reporting/engagements/(?P<engagement_id>[^/]+)/exploration",
+    "page_engagement_exploration",
 )
 ROUTER.add("GET", r"/reporting/engagements/(?P<engagement_id>[^/]+)", "page_engagement_workspace")
 ROUTER.add("GET", r"/reporting/findings/new", "page_report_finding_new")
@@ -143,6 +153,11 @@ ROUTER.add(
     "POST",
     r"/reporting/engagements/(?P<engagement_id>[^/]+)/assets/(?P<asset_id>[^/]+)/delete",
     "post_delete_asset",
+)
+ROUTER.add(
+    "POST",
+    r"/reporting/engagements/(?P<engagement_id>[^/]+)/exploration/nodes",
+    "post_exploration_node",
 )
 ROUTER.add("POST", r"/reporting/reports/docx", "post_request_docx")
 ROUTER.add("POST", r"/reporting/findings", "post_create_finding")
@@ -191,6 +206,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        # Cross-site form posts: the dashboard is loopback-only, but any page in
+        # the operator's browser can still submit a form to it. Browsers send
+        # Origin on POST, so a mismatch with Host means another site sent it.
+        # This matters most for exploration hints, which the planning LLM acts on.
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):  # incl. "null"
+            self._send_html(403, "<h1>403 Cross-origin request refused</h1>")
+            return
         length = int(self.headers.get("Content-Length", 0))
         self.form = self._parse_form(self.rfile.read(length))
 
@@ -529,6 +552,58 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 filters=filters,
             ),
         )
+
+    def page_engagement_exploration(self, cap):
+        data = api.get_engagement_exploration(cap["engagement_id"])
+        if not data:
+            self._send_html(404, "<h1>Engagement not found</h1>")
+            return
+        self._send_html(
+            200,
+            render(
+                "engagement_exploration.html",
+                page="engagements",
+                stats=self._stats(),
+                exploration=data,
+                message=self.params.get("message"),
+                error=self.params.get("error"),
+            ),
+        )
+
+    def api_exploration_graph(self, cap):
+        from dashboard.graph import get_dual_graph
+
+        data = get_dual_graph(cap["engagement_id"])
+        if data is None:
+            self._send_json(404, {"error": "Not found"})
+        else:
+            self._send_json(200, data)
+
+    def post_exploration_node(self, cap):
+        """Operator input: a hint, or an intent with an operator priority (8-10)."""
+        from state.exploration import add_node
+
+        engagement_id = cap["engagement_id"]
+        page_url = f"/reporting/engagements/{engagement_id}/exploration"
+        kind = self.form.get("kind", "hint")
+        if kind not in ("hint", "intent", "goal"):
+            self._redirect_with_message(page_url, error="Only hints, intents and goals")
+            return
+        try:
+            node = add_node(
+                engagement_id,
+                kind,
+                self.form.get("title", ""),
+                detail=self.form.get("detail", ""),
+                priority=(
+                    self._blank_to_none(self.form.get("priority")) if kind == "intent" else None
+                ),
+                created_by="operator",
+            )
+        except ValueError as exc:
+            self._redirect_with_message(page_url, error=str(exc))
+            return
+        self._redirect_with_message(page_url, message=f"Added {node['ref']}")
 
     def api_traffic_flow(self, cap):
         from state.traffic import get_flow
