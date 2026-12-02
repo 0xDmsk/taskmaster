@@ -7,6 +7,10 @@ def _asset_extras(item, refs_by_id):
     extras = {}
     if item.get("app_id"):
         extras["app"] = refs_by_id.get(item["app_id"])
+    if item.get("requests"):
+        extras["recorded_requests"] = item["requests"]
+    if item.get("unverified_tests"):
+        extras["unverified_tests"] = item["unverified_tests"]
     if item["kind"] in ASSET_KINDS:
         extras["coverage"] = item.get("coverage")
         if item.get("attrs"):

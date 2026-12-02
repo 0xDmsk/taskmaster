@@ -77,6 +77,7 @@
         <tr>
             <th>Ref</th><th>Method</th><th>Endpoint</th>
             <th title="Distinct executions that reported this endpoint">Found by</th>
+            <th title="Requests the recording proxy saw to this endpoint">Requests</th>
             {% for phase in surface.phases %}<th class="cov-phase" title="Linked executions in {{ phase }}">{{ {'reconnaissance': 'Recon', 'enumeration': 'Enum', 'exploitation': 'Exploit', 'post_exploitation': 'Post'}[phase] }}</th>{% endfor %}
             <th>Findings</th><th>Status</th>
         </tr>
@@ -84,7 +85,7 @@
     {% for group in surface.groups %}
     <tbody>
         <tr class="surface-group{% if group.item %} surface-row{% endif %}"{% if group.item %} data-item-id="{{ group.item.item_id }}" id="surface-{{ group.item.item_id }}"{% endif %}>
-            <td colspan="{{ 6 + surface.phases|length }}">
+            <td colspan="{{ 7 + surface.phases|length }}">
                 {% if group.item %}
                 <span class="surface-ref">{{ group.item.ref }}</span> {{ group.item.name }}
                 {% if group.item.attack_surface_ref %}<span class="badge">{{ group.item.attack_surface_ref }}</span>{% endif %}
@@ -100,6 +101,7 @@
             <td><span class="http-method m-{{ row.method|lower }}">{{ row.method }}</span></td>
             <td class="surface-endpoint" title="{{ row.description or row.key }}">{{ row.host }}{{ row.path }}</td>
             <td class="cov-cell {% if not row.discovered_by %}zero{% endif %}">{{ row.discovered_by or '·' }}</td>
+            <td class="cov-cell {% if not row.requests %}zero{% endif %}">{% if row.requests %}<a href="/reporting/engagements/{{ eng.engagement_id }}/traffic?surface={{ row.item_id }}" title="Show recorded requests">{{ row.requests }}</a>{% else %}·{% endif %}</td>
             {% for count in row.phase_counts %}
             <td class="cov-cell {% if not count %}zero{% endif %}">{{ count or '·' }}</td>
             {% endfor %}
@@ -108,7 +110,7 @@
                 <span class="sev-chip sev-{{ (f.severity or 'info')|lower }}{% if f.status == 'false_positive' %} muted{% endif %}" title="{{ f.title }}">{{ f.severity }}</span>
                 {% endfor %}
             </td>
-            <td><span class="cov-pill cov-{{ row.status }}">{{ row.status|replace('_', ' ') }}</span></td>
+            <td><span class="cov-pill cov-{{ row.status }}">{{ row.status|replace('_', ' ') }}</span>{% if row.unverified_tests %} <span class="cov-pill cov-unverified" title="Claimed tested by {{ row.unverified_tests|join(', ') }}, which was recorded but never requested this endpoint">unverified</span>{% endif %}</td>
         </tr>
         {% endfor %}
     </tbody>

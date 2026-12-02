@@ -19,6 +19,10 @@ Population rides on calls the orchestrator already makes:
 - ``surface_refs`` on report findings creates ``affects`` links;
 - envelopes carrying ``findings.assets`` (hosts, IPs, services, apps) are
   ingested the same way;
+- recorded traffic (state/traffic.py) maps each in-scope request that proves an
+  endpoint exists onto it: ``discovered`` in reconnaissance, ``tested`` in later
+  phases (``ingest_flow``). A ``tested`` claim from an execution that was
+  recorded but never requested the endpoint is reported as unverified;
 - ``upsert_surface_items`` covers knowledge that isn't an execution (scoping
   docs, OpenAPI specs).
 
@@ -32,6 +36,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import os
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -44,7 +49,7 @@ logger = logging.getLogger(__name__)
 ASSET_KINDS = ("domain", "host", "ip", "service", "app")
 KINDS = {"functionality", "endpoint", *ASSET_KINDS}
 RELS = {"discovered", "tested", "affects"}
-SOURCES = {"skill", "sandbox", "llm", "import"}
+SOURCES = {"skill", "sandbox", "llm", "import", "traffic"}
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
 STATUS_ORDER = ["vulnerable", "tested", "in_progress", "discovered"]
 
@@ -686,6 +691,77 @@ def ingest_execution_endpoints(execution_id: str) -> int:
     return count
 
 
+# Requests that prove an endpoint exists; a 404 sweep must not flood the map.
+_EXISTS_STATUSES = {401, 403}
+# fmt: off
+_STATIC_EXTENSIONS = {
+    ".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
+    ".webp", ".avif", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp4",
+    ".webm", ".mp3", ".wav",
+}
+# fmt: on
+_STATIC_TYPES = ("image/", "font/", "video/", "audio/", "text/css")
+
+
+def _in_scope(conn, engagement_id: str, host: str, target: str | None) -> bool:
+    """The execution target's domain (or exact IP), or a host already in the asset tree."""
+    host = (host or "").lower()
+    if not host:
+        return False
+    target_host = _bare_host(target or "")
+    if target_host:
+        if _is_ip(target_host) or _is_ip(host):
+            if host == target_host:
+                return True
+        elif registrable_domain(host) == registrable_domain(target_host):
+            return True
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM surface_items WHERE engagement_id = ? AND kind IN ('host', 'ip') "
+            "AND host = ?",
+            (engagement_id, host),
+        ).fetchone()
+    )
+
+
+def ingest_flow(conn, execution: dict, flow: dict) -> str | None:
+    """Map one recorded flow onto its engagement's surface; returns the endpoint's item id.
+
+    Runs inside the caller's connection (record_flows' transaction). Only
+    recorded flows whose status proves the endpoint exists (< 400, 401, 403),
+    that aren't static assets, and that are in scope are mapped.
+    """
+    engagement_id = execution.get("engagement_id")
+    if not engagement_id or flow.get("capture") != "recorded" or not flow.get("method"):
+        return None
+    status = flow.get("status_code")
+    if status is None or not (status < 400 or status in _EXISTS_STATUSES):
+        return None
+    if status == 407 or flow["method"] == "CONNECT":
+        return None
+    parts = urlsplit(flow.get("url") or "")
+    if os.path.splitext(parts.path)[1].lower() in _STATIC_EXTENSIONS:
+        return None
+    if (flow.get("content_type") or "").lower().startswith(_STATIC_TYPES):
+        return None
+    if not _in_scope(conn, engagement_id, flow.get("host"), execution.get("target")):
+        return None
+    try:
+        item = _store_item(
+            conn,
+            engagement_id,
+            {"method": flow["method"], "url": flow["url"]},
+            "",
+            "traffic",
+            "traffic",
+        )
+    except (ValueError, TypeError):
+        return None
+    rel = "discovered" if execution.get("security_phase") == "reconnaissance" else "tested"
+    _link(conn, item["item_id"], rel, execution_id=execution["execution_id"])
+    return item["item_id"]
+
+
 def ingest_after_completion(execution_id: str) -> int:
     """Completion-hook wrapper: ingestion problems are logged, never raised.
 
@@ -736,9 +812,34 @@ def list_surface(engagement_id: str) -> list[dict]:
             "WHERE i.engagement_id = ? ORDER BY l.created_at",
             (engagement_id,),
         ).fetchall()
+        traffic_rows = conn.execute(
+            "SELECT surface_item_id, execution_id, COUNT(*) AS n FROM traffic_flows "
+            "WHERE engagement_id = ? AND surface_item_id IS NOT NULL "
+            "GROUP BY surface_item_id, execution_id",
+            (engagement_id,),
+        ).fetchall()
+        recorded = {
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT execution_id FROM traffic_flows "
+                "WHERE engagement_id = ? AND execution_id IS NOT NULL",
+                (engagement_id,),
+            ).fetchall()
+        }
+    requests: dict[tuple, int] = {}
+    for row in traffic_rows:
+        requests[(row["surface_item_id"], row["execution_id"])] = row["n"]
     links: dict[str, list[dict]] = {}
     for row in rows:
-        links.setdefault(row["item_id"], []).append(dict(row))
+        link = dict(row)
+        execution_id = link.get("execution_id")
+        link["requests"] = requests.get((link["item_id"], execution_id), 0)
+        # Only a recorded execution can be checked against traffic.
+        link["verified"] = (link["requests"] > 0) if execution_id in recorded else None
+        links.setdefault(row["item_id"], []).append(link)
+    item_requests: dict[str, int] = {}
+    for (item_id, _), n in requests.items():
+        item_requests[item_id] = item_requests.get(item_id, 0) + n
 
     items.sort(key=lambda i: KIND_ORDER.index(i["kind"]) if i["kind"] in KIND_ORDER else 99)
     by_id = {i["item_id"]: i for i in items}
@@ -757,6 +858,16 @@ def list_surface(engagement_id: str) -> list[dict]:
                 phases.setdefault(link["phase"], set()).add(link["execution_id"])
         item["phase_counts"] = {p: len(ids) for p, ids in phases.items()}
         item["endpoint_count"] = endpoint_children.get(item["item_id"], 0)
+        item["requests"] = item_requests.get(item["item_id"], 0)
+        # Claimed tested (surface_refs) by an execution that was recorded but
+        # never sent a request here: the claim isn't backed by traffic.
+        item["unverified_tests"] = sorted(
+            {
+                l["execution_id"]
+                for l in item_links
+                if l["rel"] == "tested" and l["verified"] is False and item["kind"] == "endpoint"
+            }
+        )
     _roll_up_assets(items, by_id)
     return items
 

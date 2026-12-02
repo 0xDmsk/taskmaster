@@ -116,11 +116,13 @@ def _surface_node(item):
         "attack_surface_ref": item.get("attack_surface_ref"),
         "description": item.get("description"),
         "attrs": item.get("attrs") or None,
+        "requests": item.get("requests") or None,
         "coverage": item.get("coverage"),
         "asset": item["kind"] in ASSET_KINDS,
         "flags": (
             ["untested"] if item["kind"] == "endpoint" and item["status"] == "discovered" else []
-        ),
+        )
+        + (["unverified"] if item.get("unverified_tests") else []),
     }
 
 

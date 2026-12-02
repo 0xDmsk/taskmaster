@@ -219,3 +219,24 @@ def test_tools(eid):
     bare = handle_get_traffic_flow({"flow_id": flow_id, "include_bodies": False})
     assert "request_body" not in bare
     assert handle_get_traffic_flow({"flow_id": "flw_x"})["error"].startswith("Unknown")
+
+
+def test_surface_item_column_migrates(tmp_path, monkeypatch):
+    """A traffic_flows table from before surface_item_id existed is upgraded in place."""
+    import re
+    import sqlite3
+
+    from state import storage
+
+    ddl = re.search(r"CREATE TABLE IF NOT EXISTS traffic_flows \(.*?\n\);", storage._SCHEMA, re.DOTALL)
+    legacy = "\n".join(line for line in ddl.group(0).splitlines() if "surface_item" not in line)
+    legacy = re.sub(r",\s*\)", "\n)", legacy)
+    db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db)
+    conn.execute(legacy)
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("STATE_DB", str(db))
+    storage._ensure_db()
+    (row,) = record_flows([_flow()])
+    assert row["surface_item_id"] is None

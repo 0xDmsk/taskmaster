@@ -573,6 +573,12 @@ TOOLS = {
                 "method": {"type": "string"},
                 "status_code": {"type": "integer"},
                 "capture": {"type": "string", "enum": ["recorded", "error", "tls_failed"]},
+                "surface_ref": {
+                    "type": "string",
+                    "description": (
+                        "Only flows mapped to this surface item (EP-n); requires engagement_id."
+                    ),
+                },
                 "limit": {"type": "integer", "default": 50, "maximum": 500},
                 "offset": {"type": "integer", "default": 0},
             },
@@ -1218,7 +1224,10 @@ TOOLS = {
         "description": (
             "List an engagement's surface inventory with derived coverage status per "
             "item (discovered / in_progress / tested / vulnerable), linked-execution "
-            "counts per phase, and linked findings. Assets (domain / host / ip / service / "
+            "counts per phase, and linked findings. With recorded traffic, endpoints also "
+            "carry recorded_requests and unverified_tests (executions that claimed to test "
+            "the endpoint via surface_refs, were recorded, yet never requested it). "
+            "Assets (domain / host / ip / service / "
             "app) also carry their tree parent, enrichment attrs, and coverage rolled up "
             "over the leaves beneath them. Use the refs (EP-n, FN-n, HOST-n, SVC-n, ...) in "
             "surface_refs on request_security_action and on report findings."

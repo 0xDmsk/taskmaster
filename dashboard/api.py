@@ -622,6 +622,8 @@ def _surface_row(item):
     return {
         **{k: item[k] for k in ("item_id", "ref", "kind", "name", "method", "host", "path", "key")},
         "status": item["status"],
+        "requests": item.get("requests", 0),
+        "unverified_tests": item.get("unverified_tests", []),
         "attack_surface_ref": item.get("attack_surface_ref"),
         "description": item.get("description"),
         "source": item.get("source"),
@@ -753,6 +755,7 @@ def get_engagement_traffic(engagement_id, filters, offset=0):
     listing = list_flows(
         engagement_id=engagement_id,
         execution_id=filters.get("execution"),
+        surface_item_id=filters.get("surface"),
         host=filters.get("host"),
         url_contains=filters.get("q"),
         method=filters.get("method"),

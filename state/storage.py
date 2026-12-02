@@ -470,8 +470,10 @@ CREATE TABLE IF NOT EXISTS traffic_flows (
     content_type TEXT NOT NULL DEFAULT '',
     error TEXT,
     redacted INTEGER NOT NULL DEFAULT 1,
+    surface_item_id TEXT,
     created_at TEXT NOT NULL,
-    FOREIGN KEY (execution_id) REFERENCES executions (execution_id) ON DELETE SET NULL
+    FOREIGN KEY (execution_id) REFERENCES executions (execution_id) ON DELETE SET NULL,
+    FOREIGN KEY (surface_item_id) REFERENCES surface_items (item_id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_traffic_execution ON traffic_flows (execution_id);
 CREATE INDEX IF NOT EXISTS idx_traffic_engagement ON traffic_flows (engagement_id, ts);
@@ -489,6 +491,9 @@ _REQUIRED_COLUMNS = {
     },
     "surface_items": {
         "attrs": "TEXT NOT NULL DEFAULT '{}'",
+    },
+    "traffic_flows": {
+        "surface_item_id": "TEXT REFERENCES surface_items (item_id) ON DELETE SET NULL",
     },
     "threat_models": {
         "review_date": "TEXT",
@@ -539,6 +544,9 @@ def _add_missing_columns(conn):
     # after the column exists on legacy databases.
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_engagement ON executions (engagement_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_traffic_surface ON traffic_flows (surface_item_id)"
     )
 
 

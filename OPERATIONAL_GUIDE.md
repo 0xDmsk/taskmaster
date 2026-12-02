@@ -245,6 +245,12 @@ matrix (per-endpoint lineage graph on click). It only works if you feed it as yo
   rejects the queue call.
 - **Findings — `surface_refs` on `create_reporting_finding` / `update_reporting_finding`**
   marks the endpoint vulnerable (update adds links; it never removes them).
+- **Recorded traffic feeds it automatically.** For agents spawned with `record_traffic`,
+  every in-scope request that proves an endpoint exists (status < 400, 401 or 403; not a
+  static asset; host in the execution target's domain or already in the asset tree) is
+  mapped: `discovered` in reconnaissance, `tested` in later phases. Endpoints then carry
+  `recorded_requests`, and a `surface_refs` claim from a recorded execution that never
+  requested the endpoint shows up as `unverified_tests` — re-test it or drop the claim.
 - **Knowledge that isn't an execution** (scoping docs, OpenAPI specs, Burp sitemaps):
   `upsert_surface_items`, grouping endpoints under functionalities via `parent` and mapping
   functionalities to the threat model with `attack_surface_ref` (`AS-n`).
@@ -256,8 +262,10 @@ the tree: an asset is `vulnerable` if anything beneath it is, `tested` if it or 
 beneath it was, and reports `coverage = {total, covered}` over its leaves.
 `suggest_next_action` reports endpoints never tested, functionalities with no endpoints,
 hosts with nothing mapped under them (probe / port-scan them), apps with no endpoints
-(crawl them), non-web services never tested, and enumeration / exploitation work not
-linked to any surface item.
+(crawl them), non-web services never tested, test claims the traffic doesn't back
+(`surface_test_unverified`), hosts the recorder couldn't intercept
+(`traffic_capture_gaps`), and enumeration / exploitation work not linked to any surface
+item.
 
 ## Recorded traffic (recording proxy)
 
@@ -270,8 +278,12 @@ wire rather than what a tool reported. Use it for any engagement whose findings 
 need to evidence; it costs nothing to the agent.
 
 - **Browse:** `list_traffic` (filter by `engagement_id`, `execution_id`, `host`, `method`,
-  `status_code`, `url_contains`) and `get_traffic_flow` for headers and bodies. The
-  dashboard's engagement **Traffic** page shows the same.
+  `status_code`, `url_contains`, or `surface_ref` for one endpoint) and `get_traffic_flow`
+  for headers and bodies. The dashboard's engagement **Traffic** page shows the same; the
+  Surface Coverage matrix links each endpoint's request count to it.
+- **Coverage follows the traffic:** recorded requests map onto the surface inventory
+  (see "Surface inventory"), so what an agent actually requested counts as discovered /
+  tested even when nobody passed `surface_refs`.
 - **Capture gaps are explicit.** `list_traffic.capture_gaps` lists hosts the proxy could
   not see into: `tls_failed` (the client rejected the interception certificate —
   certificate pinning, a tool with its own CA store) and `error` (upstream failure). No

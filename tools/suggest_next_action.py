@@ -22,6 +22,7 @@ from state.reporting import (
     list_threat_models,
 )
 from state.surface import list_surface
+from state.traffic import list_flows
 from tools.request_reporting_docx import _REQUIRED_REPORT_FIELDS
 
 PHASES = ["reconnaissance", "enumeration", "exploitation", "post_exploitation", "reporting"]
@@ -369,6 +370,34 @@ def handle_suggest_next_action(args):
                 surface_refs=[i["ref"] for i in empty[:20]],
             )
         _suggest_asset_gaps(suggestions, surface)
+        unverified = [i for i in surface if i.get("unverified_tests")]
+        if unverified:
+            preview = ", ".join(f"{i['ref']} {i['key']}" for i in unverified[:5])
+            _suggest(
+                suggestions,
+                "medium",
+                "surface_test_unverified",
+                f"{len(unverified)} endpoint(s) were claimed as tested (surface_refs) by "
+                f"recorded executions that never sent a request to them: {preview}. Re-test "
+                "them, or drop the claim — coverage should match the traffic.",
+                surface_refs=[i["ref"] for i in unverified[:20]],
+                execution_ids=sorted({e for i in unverified for e in i["unverified_tests"]})[:20],
+            )
+        gaps = list_flows(engagement_id=engagement_id, capture="tls_failed", limit=1)[
+            "capture_gaps"
+        ]
+        if gaps:
+            hosts = sorted(gaps)
+            _suggest(
+                suggestions,
+                "medium",
+                "traffic_capture_gaps",
+                f"The recording proxy could not intercept TLS to {len(hosts)} host(s): "
+                f"{', '.join(hosts[:5])}. A client there rejected the interception "
+                "certificate (pinning or its own CA store), so its traffic is missing from "
+                "the record — don't treat absent traffic as absent activity.",
+                hosts=hosts[:20],
+            )
         if surface:
             linked = {l["execution_id"] for i in surface for l in i["links"] if l["execution_id"]}
             untagged = [

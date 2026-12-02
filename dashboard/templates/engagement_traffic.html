@@ -41,6 +41,7 @@
     </select>
     <input type="text" name="q" value="{{ filters.q or '' }}" placeholder="URL contains">
     {% if filters.execution %}<input type="hidden" name="execution" value="{{ filters.execution }}"><span class="badge">execution {{ filters.execution }}</span>{% endif %}
+    {% if filters.surface %}<input type="hidden" name="surface" value="{{ filters.surface }}"><span class="badge">one surface item</span>{% endif %}
     <button type="submit" class="action-btn">Filter</button>
 </form>
 

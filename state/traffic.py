@@ -35,6 +35,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import config
 from state.reporting import _new_id, _now
 from state.storage import _connect
+from state.surface import ingest_flow
 
 logger = logging.getLogger(__name__)
 
@@ -273,7 +274,8 @@ class _ExecutionResolver:
             return None
         if executor_id not in self.cache:
             rows = self.conn.execute(
-                "SELECT execution_id, engagement_id, status, created_at, updated_at "
+                "SELECT execution_id, engagement_id, status, created_at, updated_at, "
+                "security_phase, target "
                 "FROM executions WHERE executor_id = ? ORDER BY created_at DESC LIMIT 50",
                 (executor_id,),
             ).fetchall()
@@ -294,7 +296,7 @@ class _ExecutionResolver:
         return None
 
 
-def _flow_row(flow: dict, resolve, redact: bool) -> dict:
+def _flow_row(flow: dict, resolve, redact: bool) -> tuple[dict, dict | None]:
     flow_id = _new_id("flw")
     capture = flow.get("capture") if flow.get("capture") in CAPTURES else "recorded"
     ts = _iso(flow.get("ts"))
@@ -356,8 +358,9 @@ def _flow_row(flow: dict, resolve, redact: bool) -> dict:
         "content_type": resp_type.split(";")[0].strip()[:120],
         "error": (str(flow["error"])[:2000] if flow.get("error") else None),
         "redacted": int(bool(redactor)),
+        "surface_item_id": None,
         "created_at": _now(),
-    }
+    }, execution
 
 
 def record_flows(flows: list) -> list[dict]:
@@ -373,7 +376,9 @@ def record_flows(flows: list) -> list[dict]:
         for flow in flows:
             if not isinstance(flow, dict):
                 continue
-            row = _flow_row(flow, resolve, redact)
+            row, execution = _flow_row(flow, resolve, redact)
+            if execution:
+                row["surface_item_id"] = ingest_flow(conn, execution, row)
             cols = ", ".join(row)
             conn.execute(
                 f"INSERT INTO traffic_flows ({cols}) VALUES ({', '.join('?' for _ in row)})",
@@ -407,6 +412,7 @@ def list_flows(
     method: str | None = None,
     status_code: int | None = None,
     capture: str | None = None,
+    surface_item_id: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> dict:
@@ -416,6 +422,7 @@ def list_flows(
         ("engagement_id", engagement_id),
         ("execution_id", execution_id),
         ("capture", capture),
+        ("surface_item_id", surface_item_id),
     ):
         if value:
             clauses.append(f"{column} = ?")

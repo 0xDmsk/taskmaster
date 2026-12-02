@@ -1833,3 +1833,4 @@ body.graph-overlay-open { overflow: hidden; }
 .traffic-pre { font-family: var(--mono); font-size: 0.75rem; white-space: pre-wrap; word-break: break-all; background: var(--bg-tertiary); padding: 0.5rem; border-radius: 4px; margin: 0; max-height: 24rem; overflow: auto; }
 .traffic-pager { display: flex; gap: 0.75rem; align-items: center; justify-content: center; margin: 0.75rem 0; }
 @media (max-width: 900px) { .traffic-layout { grid-template-columns: 1fr; } .traffic-drawer { position: static; max-height: none; } }
+.cov-pill.cov-unverified { background: rgba(210, 153, 34, 0.15); color: #d29922; border: 1px dashed #d29922; }

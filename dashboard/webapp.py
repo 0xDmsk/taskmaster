@@ -511,7 +511,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def page_engagement_traffic(self, cap):
         filters = {
             key: self.params.get(key) or None
-            for key in ("host", "method", "status", "q", "capture", "execution")
+            for key in ("host", "method", "status", "q", "capture", "execution", "surface")
         }
         traffic = api.get_engagement_traffic(
             cap["engagement_id"], filters, offset=self.params.get("offset", "0")

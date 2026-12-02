@@ -24,7 +24,8 @@
         unevidenced: 'High/Critical attack path with no linked execution or finding.',
         no_interpretation: 'Completed without an interpretation.',
         untagged: 'Linked from the report but not tagged to this engagement.',
-        untested: 'Mapped but never tested.'
+        untested: 'Mapped but never tested.',
+        unverified: 'Claimed tested by a recorded execution that never requested it.'
     };
 
     function nodeColor(n) {
@@ -134,7 +135,8 @@
                 row(dl, 'Threat model', d.threat_model); row(dl, 'Description', d.description);
             } else if (d.kind === 'endpoint' || d.kind === 'functionality') {
                 row(dl, 'Ref', d.ref); row(dl, 'Coverage', d.status);
-                row(dl, 'Identity', d.key); row(dl, 'Attack surface', d.attack_surface_ref);
+                row(dl, 'Identity', d.key); row(dl, 'Recorded requests', d.requests);
+                row(dl, 'Attack surface', d.attack_surface_ref);
                 row(dl, 'Description', d.description);
             } else if (d.asset) {
                 row(dl, 'Ref', d.ref); row(dl, 'Coverage', d.status);
@@ -160,6 +162,7 @@
             if (d.kind === 'target') link(actions, '/targets#target:' + d.label, 'Open target');
             if ((d.kind === 'endpoint' || d.kind === 'functionality' || d.asset) && d.item_id) {
                 link(actions, '/reporting/engagements/' + engagementId + '/surface#surface:' + d.item_id, 'Show in matrix');
+                if (d.requests) link(actions, '/reporting/engagements/' + engagementId + '/traffic?surface=' + encodeURIComponent(d.item_id), 'Show traffic');
             }
             drawer.appendChild(actions);
         }
