@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 import time
 
 import config
@@ -29,6 +30,11 @@ RECORDER_PORT = 8080
 DEFAULT_IMAGE = "mitmproxy/mitmproxy:11.0.2"
 CA_CERT = "mitmproxy-ca-cert.pem"
 SPOOL = "spool.jsonl"
+PULL_TIMEOUT = 600
+# One start/stop at a time per process: the dashboard's Start button and
+# spawn_agent(record_traffic) can race (a slow first start is an image pull),
+# and a second `docker run` would collide with the first on the container name.
+_LIFECYCLE_LOCK = threading.Lock()
 # Where the CA lands inside agents: update-ca-certificates picks up *.crt here.
 AGENT_CA_PATH = "/usr/local/share/ca-certificates/taskmaster-recorder.crt"
 
@@ -78,7 +84,11 @@ def recorder_status() -> dict:
     running_upstream = _running_upstream(info) if info else None
     return {
         "running": running,
-        "state": ((info.get("State") or {}).get("Status") if info else None) or "absent",
+        "state": (
+            ("running" if running else ((info.get("State") or {}).get("Status") or "created"))
+            if info
+            else "absent"
+        ),
         "started_at": (info.get("State") or {}).get("StartedAt") if running else None,
         "address": _address(info) if running else "",
         "port": RECORDER_PORT,
@@ -103,7 +113,7 @@ def _running_upstream(info) -> str:
 
 def _run_command(taskmaster_host: str, taskmaster_port: str) -> list[str]:
     addon_dir = os.path.join(config.PROJECT_DIR, "executors", "recorder")
-    image = os.environ.get("TASKMASTER_RECORDER_IMAGE") or DEFAULT_IMAGE
+    image = _image()
     cmd = [
         "run",
         "-d",
@@ -126,6 +136,9 @@ def _run_command(taskmaster_host: str, taskmaster_port: str) -> list[str]:
         f"RECORDER_SPOOL=/home/mitmproxy/.mitmproxy/{SPOOL}",
         "-e",
         f"RECORDER_SETTINGS=/home/mitmproxy/.mitmproxy/{FILENAME}",
+        # Without a TTY Python block-buffers stdout, so `docker logs` would lag.
+        "-e",
+        "PYTHONUNBUFFERED=1",
         image,
         "mitmdump",
         "--listen-port",
@@ -147,18 +160,76 @@ def _run_command(taskmaster_host: str, taskmaster_port: str) -> list[str]:
     return cmd
 
 
+def _docker_error(stderr: str) -> str:
+    """The meaningful part of docker's stderr (drops image-pull progress lines)."""
+    noise = (
+        "Pulling",
+        "Already exists",
+        "Pull complete",
+        "Download complete",
+        "Waiting",
+        "Verifying",
+        "Extracting",
+        "Digest:",
+        "Status:",
+        "Unable to find image",
+    )
+    lines = [
+        line.strip()
+        for line in (stderr or "").splitlines()
+        if line.strip() and not any(marker in line for marker in noise)
+    ]
+    return " ".join(lines[-3:]) or (stderr or "").strip()[-500:]
+
+
+def _image() -> str:
+    return os.environ.get("TASKMASTER_RECORDER_IMAGE") or DEFAULT_IMAGE
+
+
+def _ensure_image() -> None:
+    """Pull the image up front so the container start isn't racing a download."""
+    image = _image()
+    if _docker("image", "inspect", image, check=False).returncode == 0:
+        return
+    try:
+        subprocess.run(
+            ["docker", "pull", image],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=PULL_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Pulling {image} took over {PULL_TIMEOUT}s; try `docker pull {image}`")
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"Could not pull {image}: {_docker_error(exc.stderr)}")
+
+
 def ensure_recorder(taskmaster_host: str, taskmaster_port: str, wait_seconds: float = 20) -> dict:
     """Start the recorder if needed; return its status (raises RuntimeError on failure)."""
+    with _LIFECYCLE_LOCK:
+        return _ensure_locked(taskmaster_host, taskmaster_port, wait_seconds)
+
+
+def _ensure_locked(taskmaster_host: str, taskmaster_port: str, wait_seconds: float) -> dict:
     status = recorder_status()
     if status["running"] and status["address"] and status["ca_cert"]:
         return status
     os.makedirs(recorder_dir(), exist_ok=True)
-    if not status["running"]:
+    # Only clear a container that is dead in the water; one that is starting or
+    # restarting (perhaps launched by another Taskmaster process) is waited for.
+    if status["state"] in ("exited", "dead", "created"):
         _docker("rm", "-f", RECORDER_NAME, check=False)
+    if status["state"] in ("absent", "exited", "dead", "created"):
+        _ensure_image()
         try:
             _docker(*_run_command(taskmaster_host, taskmaster_port))
         except subprocess.CalledProcessError as exc:
-            raise RuntimeError(f"Failed to start the recording proxy: {exc.stderr.strip()}")
+            if "is already in use" not in (exc.stderr or ""):
+                raise RuntimeError(
+                    f"Failed to start the recording proxy: {_docker_error(exc.stderr)}"
+                )
+            # Someone else just created it: fall through and wait for it.
     # mitmproxy writes its CA on first start; agents need it before they connect.
     deadline = time.time() + wait_seconds
     while time.time() < deadline:
@@ -166,19 +237,22 @@ def ensure_recorder(taskmaster_host: str, taskmaster_port: str, wait_seconds: fl
         if status["running"] and status["address"] and status["ca_cert"]:
             return status
         time.sleep(0.5)
-    logs = _docker("logs", "--tail", "20", RECORDER_NAME, check=False).stdout
-    raise RuntimeError(f"Recording proxy did not come up within {wait_seconds:.0f}s: {logs}")
+    raise RuntimeError(
+        f"Recording proxy did not come up within {wait_seconds:.0f}s: {recorder_logs(20)}"
+    )
 
 
 def stop_recorder() -> bool:
     """Remove the recorder container; agents routed through it lose their proxy."""
-    return _docker("rm", "-f", RECORDER_NAME, check=False).returncode == 0
+    with _LIFECYCLE_LOCK:
+        return _docker("rm", "-f", RECORDER_NAME, check=False).returncode == 0
 
 
 def restart_recorder(taskmaster_host: str, taskmaster_port: str) -> dict:
     """Recreate the container (applies a new upstream); the CA in recorder_dir is kept."""
-    stop_recorder()
-    return ensure_recorder(taskmaster_host, taskmaster_port)
+    with _LIFECYCLE_LOCK:
+        _docker("rm", "-f", RECORDER_NAME, check=False)
+        return _ensure_locked(taskmaster_host, taskmaster_port, 20)
 
 
 def recorder_logs(tail: int = 200) -> str:

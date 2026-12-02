@@ -22,7 +22,7 @@
         </div>
     </div>
     <div class="page-actions">
-        <form method="post" action="/proxy/control" class="inline-form">
+        <form method="post" action="/proxy/control" class="inline-form" id="proxy-control">
             {% if st.running %}
             <button type="submit" name="action" value="restart" class="action-btn">Restart</button>
             <button type="submit" name="action" value="stop" class="action-btn danger"
@@ -37,6 +37,7 @@
         {% if st.ca_cert %}<a class="action-btn" href="/proxy/ca.pem">CA certificate</a>{% endif %}
     </div>
 </div>
+<div class="flash proxy-busy" id="proxy-busy" hidden></div>
 
 {% if message %}<div class="flash success">{{ message }}</div>{% endif %}
 {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
@@ -183,6 +184,30 @@ upstream is <code>{{ cfg.upstream or 'none' }}</code>. Restart it to apply.</div
 <script src="/static/traffic_drawer.js"></script>
 <script>
 (function() {
+    // Start/restart can take a minute (the first start downloads the image):
+    // say so, and stop repeat clicks from queueing more starts.
+    var control = document.getElementById('proxy-control');
+    control.addEventListener('submit', function(evt) {
+        var btn = evt.submitter;
+        if (!btn) return;
+        if (control.dataset.busy) { evt.preventDefault(); return; }
+        control.dataset.busy = '1';
+        var keep = document.createElement('input');  // disabled buttons don't submit their value
+        keep.type = 'hidden'; keep.name = btn.name; keep.value = btn.value;
+        control.appendChild(keep);
+        var labels = {
+            start: 'Starting the recorder… The first start downloads the mitmproxy image, which can take a minute.',
+            restart: 'Restarting the recorder…',
+            stop: 'Stopping the recorder…',
+            ingest: 'Ingesting spooled flows…'
+        };
+        var busy = document.getElementById('proxy-busy');
+        busy.textContent = labels[btn.value] || 'Working…';
+        busy.hidden = false;
+        setTimeout(function() {
+            control.querySelectorAll('button').forEach(function(b) { b.disabled = true; });
+        }, 0);
+    });
     // Tabs.
     document.querySelectorAll('.proxy-tabs [data-tab]').forEach(function(btn) {
         btn.addEventListener('click', function() {

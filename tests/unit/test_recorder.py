@@ -47,7 +47,7 @@ class FakeDocker:
         self.running = running
         self.ca_dir = ca_dir
 
-    def __call__(self, cmd, capture_output=True, text=True, check=True):
+    def __call__(self, cmd, capture_output=True, text=True, check=True, **kwargs):
         self.calls.append(cmd)
         verb = cmd[1]
         if verb == "inspect":
@@ -309,3 +309,89 @@ def test_addon_spools_when_taskmaster_unreachable(addon_module, tmp_path, monkey
         rec._deliver([{"url": "https://a.example.com/"}])
     lines = (tmp_path / "spool.jsonl").read_text().splitlines()
     assert json.loads(lines[0])["url"] == "https://a.example.com/"
+
+
+# --- Start races and docker errors (the dashboard's Start button clicked repeatedly) ---
+
+
+def test_concurrent_starts_run_one_container(recorder_dir):
+    import subprocess
+    import threading
+
+    docker = FakeDocker(str(recorder_dir))
+    image_present = threading.Event()
+    attempts = []
+
+    def slow_docker(cmd, **kwargs):
+        if cmd[1:3] == ["image", "inspect"] and not image_present.is_set():
+            return Mock(returncode=1, stdout="", stderr="No such image")
+        if cmd[1] == "pull":
+            image_present.wait(0.3)  # a slow first pull
+            image_present.set()
+            return Mock(returncode=0, stdout="", stderr="")
+        if cmd[1] == "run":
+            attempts.append(cmd)
+        if cmd[1] == "run" and docker.running:
+            raise subprocess.CalledProcessError(125, cmd, stderr="name is already in use")
+        return docker(cmd, **kwargs)
+
+    results, errors = [], []
+
+    def start():
+        try:
+            results.append(recorder.ensure_recorder("host.docker.internal", "5000"))
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    with patch("tools.recorder.subprocess.run", side_effect=slow_docker):
+        threads = [threading.Thread(target=start) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+    assert errors == [] and len(results) == 4
+    # Serialized: the others find it running instead of trying their own `docker run`.
+    assert len(attempts) == 1
+
+
+def test_name_conflict_waits_for_the_other_start(recorder_dir):
+    import subprocess
+
+    docker = FakeDocker(str(recorder_dir))
+
+    def conflicting(cmd, **kwargs):
+        if cmd[1] == "run":
+            docker(cmd, **kwargs)  # another process won the race
+            raise subprocess.CalledProcessError(
+                125,
+                cmd,
+                stderr='Conflict. The container name "/taskmaster-recorder" is already in use',
+            )
+        return docker(cmd, **kwargs)
+
+    with patch("tools.recorder.subprocess.run", side_effect=conflicting):
+        assert recorder.ensure_recorder("host.docker.internal", "5000")["running"]
+
+
+def test_docker_errors_drop_pull_progress(recorder_dir):
+    import subprocess
+
+    stderr = (
+        "Unable to find image 'mitmproxy/mitmproxy:11.0.2' locally\n11.0.2: Pulling from x\n"
+        "bb3f: Pulling fs layer\nbb3f: Pull complete\nDigest: sha256:92ab\n"
+        "Status: Downloaded newer image\ndocker: Error response from daemon: port is busy.\n"
+    )
+
+    def failing(cmd, **kwargs):
+        if cmd[1] == "run":
+            raise subprocess.CalledProcessError(125, cmd, stderr=stderr)
+        return FakeDocker(str(recorder_dir))(cmd, **kwargs)
+
+    with (
+        patch("tools.recorder.subprocess.run", side_effect=failing),
+        pytest.raises(RuntimeError) as exc,
+    ):
+        recorder.ensure_recorder("host.docker.internal", "5000")
+    assert str(exc.value) == (
+        "Failed to start the recording proxy: docker: Error response from daemon: port is busy."
+    )
