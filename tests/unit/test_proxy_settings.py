@@ -459,6 +459,9 @@ def test_proxy_control(no_docker):
         assert ensure.called and "Recorder+started" in headers["Location"]
         _request("POST", "/proxy/control", urlencode({"action": "stop"}).encode())
         assert stop.called
+        ensure.reset_mock()
+        _, headers, _ = _request("POST", "/proxy/control", b"action=start&action=start")
+        assert ensure.called and "Recorder+started" in headers["Location"]
         ensure.side_effect = RuntimeError("docker: permission denied")
         _, headers, _ = _request("POST", "/proxy/control", urlencode({"action": "start"}).encode())
         assert "permission+denied" in headers["Location"]

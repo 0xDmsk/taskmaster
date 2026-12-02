@@ -192,9 +192,6 @@ upstream is <code>{{ cfg.upstream or 'none' }}</code>. Restart it to apply.</div
         if (!btn) return;
         if (control.dataset.busy) { evt.preventDefault(); return; }
         control.dataset.busy = '1';
-        var keep = document.createElement('input');  // disabled buttons don't submit their value
-        keep.type = 'hidden'; keep.name = btn.name; keep.value = btn.value;
-        control.appendChild(keep);
         var labels = {
             start: 'Starting the recorder… The first start downloads the mitmproxy image, which can take a minute.',
             restart: 'Restarting the recorder…',
@@ -204,6 +201,7 @@ upstream is <code>{{ cfg.upstream or 'none' }}</code>. Restart it to apply.</div
         var busy = document.getElementById('proxy-busy');
         busy.textContent = labels[btn.value] || 'Working…';
         busy.hidden = false;
+        // Disable only after this submission has captured the clicked button's value.
         setTimeout(function() {
             control.querySelectorAll('button').forEach(function(b) { b.disabled = true; });
         }, 0);

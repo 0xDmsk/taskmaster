@@ -839,6 +839,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         from tools.traffic import handle_recorder_status
 
         action = self.form.get("action")
+        if isinstance(action, list):  # a repeated field parses as a list
+            action = action[0]
         try:
             if action in ("start", "restart"):
                 host, port = taskmaster_endpoint()
