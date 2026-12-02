@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 
 from skills.browser import BaseBrowserSkill, RenderedPageObserve
 
-
 # ------------------------------------------------------------------ #
 # Concrete test subclasses                                             #
 # ------------------------------------------------------------------ #
@@ -248,6 +247,20 @@ class TestContextOptions:
 
         call_kwargs = mock_browser.new_context.call_args.kwargs
         assert call_kwargs["proxy"] == {"server": "http://burp:8080"}
+
+    def test_proxy_credentials_become_username_password(self):
+        mock_ctx, _, mock_browser, _ = _make_playwright_mock()
+        proxy = "http://pw-agent-1:record@172.17.0.9:8080"
+        with patch("skills.browser.sync_playwright", return_value=mock_ctx):
+            with patch.dict(os.environ, {"BROWSER_PROXY": proxy}):
+                TitleFetcher(target="t").run()
+
+        call_kwargs = mock_browser.new_context.call_args.kwargs
+        assert call_kwargs["proxy"] == {
+            "server": "http://172.17.0.9:8080",
+            "username": "pw-agent-1",
+            "password": "record",
+        }
 
     def test_ignore_https_errors_always_set(self):
         mock_ctx, _, mock_browser, _ = _make_playwright_mock()

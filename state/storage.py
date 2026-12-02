@@ -441,6 +441,41 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_links_unique
     ON surface_links (item_id, rel, IFNULL(execution_id, ''), IFNULL(finding_id, ''));
 CREATE INDEX IF NOT EXISTS idx_surface_links_execution ON surface_links (execution_id);
 CREATE INDEX IF NOT EXISTS idx_surface_links_finding ON surface_links (finding_id);
+
+-- Recorded HTTP traffic from the recording proxy (state/traffic.py). Bodies are
+-- files under <runtime>/traffic/; headers are JSON [[name, value], ...].
+CREATE TABLE IF NOT EXISTS traffic_flows (
+    flow_id TEXT PRIMARY KEY,
+    execution_id TEXT,
+    engagement_id TEXT,
+    executor_id TEXT NOT NULL DEFAULT '',
+    ts TEXT NOT NULL,
+    duration_ms INTEGER,
+    capture TEXT NOT NULL DEFAULT 'recorded',
+    method TEXT NOT NULL DEFAULT '',
+    scheme TEXT NOT NULL DEFAULT '',
+    host TEXT NOT NULL DEFAULT '',
+    port INTEGER,
+    path TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    status_code INTEGER,
+    request_headers TEXT NOT NULL DEFAULT '[]',
+    response_headers TEXT NOT NULL DEFAULT '[]',
+    request_body_path TEXT,
+    response_body_path TEXT,
+    request_size INTEGER NOT NULL DEFAULT 0,
+    response_size INTEGER NOT NULL DEFAULT 0,
+    request_truncated INTEGER NOT NULL DEFAULT 0,
+    response_truncated INTEGER NOT NULL DEFAULT 0,
+    content_type TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    redacted INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (execution_id) REFERENCES executions (execution_id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_traffic_execution ON traffic_flows (execution_id);
+CREATE INDEX IF NOT EXISTS idx_traffic_engagement ON traffic_flows (engagement_id, ts);
+CREATE INDEX IF NOT EXISTS idx_traffic_host ON traffic_flows (host);
 """
 
 # Online-migration columns, keyed by table. Adding a column to an existing table

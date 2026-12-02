@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}{{ traffic.engagement.name }} — Traffic{% endblock %}
+{% block content %}
+{% set eng = traffic.engagement %}
+{% macro page_link(offset, label) -%}
+<a class="action-btn" href="?offset={{ offset }}{% for k, v in filters.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}">{{ label }}</a>
+{%- endmacro %}
+<div class="page-heading">
+    <div class="engagement-title-block">
+        <a class="breadcrumb" href="/reporting/engagements/{{ eng.engagement_id }}">&larr; {{ eng.name }}</a>
+        <h2 class="page-title">Recorded Traffic</h2>
+        <div class="engagement-card-meta"><span>{{ traffic.total }} flow{{ 's' if traffic.total != 1 }}</span><span>secrets redacted as [REDACTED:hash]</span></div>
+    </div>
+</div>
+
+{% if traffic.capture_gaps %}
+<div class="flash error traffic-gaps">
+    <strong>Capture gaps.</strong> The recorder could not see traffic to these hosts, so missing
+    flows there are not evidence of inactivity:
+    {% for host, counts in traffic.capture_gaps.items() %}
+    <a href="?host={{ host|urlencode }}"><code>{{ host or '(unknown host)' }}</code></a>
+    ({% for capture, n in counts.items() %}{{ n }} {{ capture|replace('_', ' ') }}{{ ', ' if not loop.last }}{% endfor %}){{ ';' if not loop.last }}
+    {% endfor %}
+</div>
+{% endif %}
+
+<form class="report-filter-bar traffic-filter" method="get">
+    <input type="text" name="host" value="{{ filters.host or '' }}" placeholder="Host">
+    <select name="method" onchange="this.form.submit()">
+        <option value="">Any method</option>
+        {% for m in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'] %}
+        <option value="{{ m }}" {% if filters.method == m %}selected{% endif %}>{{ m }}</option>
+        {% endfor %}
+    </select>
+    <input type="text" name="status" value="{{ filters.status or '' }}" placeholder="Status" size="5">
+    <select name="capture" onchange="this.form.submit()">
+        <option value="">All captures</option>
+        {% for c in ['recorded', 'error', 'tls_failed'] %}
+        <option value="{{ c }}" {% if filters.capture == c %}selected{% endif %}>{{ c|replace('_', ' ') }}</option>
+        {% endfor %}
+    </select>
+    <input type="text" name="q" value="{{ filters.q or '' }}" placeholder="URL contains">
+    {% if filters.execution %}<input type="hidden" name="execution" value="{{ filters.execution }}"><span class="badge">execution {{ filters.execution }}</span>{% endif %}
+    <button type="submit" class="action-btn">Filter</button>
+</form>
+
+{% if not traffic.flows %}
+<div class="empty-state">
+    {% if traffic.total or filters.values()|select|list %}No flows match these filters.{% else %}
+    No traffic recorded for this engagement yet. Spawn agents with
+    <code>record_traffic: true</code> and tag their executions with this engagement.{% endif %}
+</div>
+{% else %}
+<div class="traffic-layout">
+<table class="surface-matrix traffic-table">
+    <thead>
+        <tr><th>Time</th><th>Method</th><th>Status</th><th>URL</th><th>Size</th><th>Execution</th></tr>
+    </thead>
+    <tbody>
+        {% for f in traffic.flows %}
+        <tr class="surface-row traffic-row capture-{{ f.capture }}" data-flow-id="{{ f.flow_id }}">
+            <td class="surface-ref" title="{{ f.ts }}">{{ f.ts[11:19] }}</td>
+            <td><span class="http-method m-{{ (f.method or 'tls')|lower }}">{{ f.method or f.capture|replace('_', ' ') }}</span></td>
+            <td class="traffic-status s{{ (f.status_code or 0) // 100 }}">{{ f.status_code or '—' }}</td>
+            <td class="surface-endpoint" title="{{ f.url }}">{{ f.url or f.host }}{% if f.error %} <span class="graph-flag">{{ f.error }}</span>{% endif %}</td>
+            <td class="surface-ref">{{ f.response_size }}{% if f.response_truncated %}+{% endif %}</td>
+            <td class="surface-ref">{% if f.execution_id %}<a href="?execution={{ f.execution_id }}" title="{{ f.executor_id }}">{{ f.execution_id[:12] }}</a>{% else %}<span title="{{ f.executor_id }}">—</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+<aside class="graph-drawer traffic-drawer" id="traffic-drawer">
+    <p class="graph-hint">Select a flow to see its request and response.</p>
+</aside>
+</div>
+<div class="traffic-pager">
+    {% if traffic.prev_offset is not none %}{{ page_link(traffic.prev_offset, '← Newer') }}{% endif %}
+    <span class="surface-ref">{{ traffic.offset + 1 }}–{{ traffic.offset + traffic.flows|length }} of {{ traffic.total }}</span>
+    {% if traffic.next_offset is not none %}{{ page_link(traffic.next_offset, 'Older →') }}{% endif %}
+</div>
+{% endif %}
+
+<script>
+(function() {
+    var drawer = document.getElementById('traffic-drawer');
+    if (!drawer) return;
+
+    function el(tag, cls, text) {
+        var node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (text !== undefined) node.textContent = text;
+        return node;
+    }
+    function headers(title, list) {
+        var box = el('div', 'traffic-part');
+        box.appendChild(el('h4', null, title));
+        box.appendChild(el('pre', 'traffic-pre', (list || []).map(function(h) { return h[0] + ': ' + h[1]; }).join('\n') || '(none)'));
+        return box;
+    }
+    function body(title, b, truncated) {
+        var box = el('div', 'traffic-part');
+        box.appendChild(el('h4', null, title));
+        var text = '(no body stored)';
+        if (b && b.text !== undefined) text = b.text;
+        else if (b && b.b64 !== undefined) text = '[binary, base64]\n' + b.b64;
+        else if (b && b.missing) text = '(body file missing)';
+        if (b && b.clipped) text += '\n… (clipped for display)';
+        if (truncated) text += '\n… (truncated at capture)';
+        box.appendChild(el('pre', 'traffic-pre', text));
+        return box;
+    }
+    function show(flow) {
+        drawer.replaceChildren();
+        drawer.appendChild(el('h4', null, (flow.method || flow.capture) + ' ' + (flow.url || flow.host)));
+        var meta = el('p', 'surface-ref', [flow.ts, 'status ' + (flow.status_code || '—'),
+            (flow.duration_ms || 0) + ' ms', 'executor ' + (flow.executor_id || '—')].join(' · '));
+        drawer.appendChild(meta);
+        if (flow.error) drawer.appendChild(el('p', 'graph-flag', flow.error));
+        drawer.appendChild(headers('Request headers', flow.request_headers));
+        drawer.appendChild(body('Request body', flow.request_body, flow.request_truncated));
+        drawer.appendChild(headers('Response headers', flow.response_headers));
+        drawer.appendChild(body('Response body', flow.response_body, flow.response_truncated));
+    }
+    document.querySelectorAll('.traffic-row').forEach(function(row) {
+        row.addEventListener('click', function(evt) {
+            if (evt.target.closest('a')) return;
+            document.querySelectorAll('.traffic-row.selected').forEach(function(r) { r.classList.remove('selected'); });
+            row.classList.add('selected');
+            fetch('/api/traffic/' + encodeURIComponent(row.dataset.flowId))
+                .then(function(r) { return r.json(); })
+                .then(show)
+                .catch(function() { drawer.replaceChildren(el('p', 'graph-flag', 'Could not load this flow.')); });
+        });
+    });
+})();
+</script>
+{% endblock %}

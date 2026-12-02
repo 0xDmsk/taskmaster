@@ -730,3 +730,48 @@ def get_engagement_surface(engagement_id, status=None, query=None):
         "phases": SURFACE_PHASES,
         "statuses": STATUS_ORDER,
     }
+
+
+TRAFFIC_PAGE_SIZE = 100
+
+
+def get_engagement_traffic(engagement_id, filters, offset=0):
+    """Recorded-traffic page payload for one engagement, or None if unknown."""
+    from state.traffic import list_flows
+
+    engagement = get_engagement(engagement_id)
+    if not engagement:
+        return None
+    try:
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        status_code = int(filters["status"]) if filters.get("status") else None
+    except ValueError:
+        status_code = None
+    listing = list_flows(
+        engagement_id=engagement_id,
+        execution_id=filters.get("execution"),
+        host=filters.get("host"),
+        url_contains=filters.get("q"),
+        method=filters.get("method"),
+        status_code=status_code,
+        capture=(
+            filters.get("capture")
+            if filters.get("capture") in ("recorded", "error", "tls_failed")
+            else None
+        ),
+        limit=TRAFFIC_PAGE_SIZE,
+        offset=offset,
+    )
+    return {
+        "engagement": engagement,
+        **listing,
+        "offset": offset,
+        "page_size": TRAFFIC_PAGE_SIZE,
+        "next_offset": (
+            offset + TRAFFIC_PAGE_SIZE if offset + TRAFFIC_PAGE_SIZE < listing["total"] else None
+        ),
+        "prev_offset": max(0, offset - TRAFFIC_PAGE_SIZE) if offset else None,
+    }

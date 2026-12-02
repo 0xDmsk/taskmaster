@@ -112,6 +112,7 @@ ROUTER.add(
     r"/api/reporting/engagements/(?P<engagement_id>[^/]+)/surface/(?P<item_id>[^/]+)/graph",
     "api_surface_lineage_graph",
 )
+ROUTER.add("GET", r"/api/traffic/(?P<flow_id>[^/]+)", "api_traffic_flow")
 ROUTER.add("GET", r"/overview", "page_overview")
 ROUTER.add("GET", r"/executions", "page_executions")
 ROUTER.add("GET", r"/targets", "page_targets")
@@ -120,6 +121,9 @@ ROUTER.add("GET", r"/observations", "page_observations")
 ROUTER.add("GET", r"/reporting/engagements", "page_engagements")
 ROUTER.add(
     "GET", r"/reporting/engagements/(?P<engagement_id>[^/]+)/surface", "page_engagement_surface"
+)
+ROUTER.add(
+    "GET", r"/reporting/engagements/(?P<engagement_id>[^/]+)/traffic", "page_engagement_traffic"
 )
 ROUTER.add("GET", r"/reporting/engagements/(?P<engagement_id>[^/]+)", "page_engagement_workspace")
 ROUTER.add("GET", r"/reporting/findings/new", "page_report_finding_new")
@@ -134,9 +138,7 @@ ROUTER.add("GET", r"/agents", "page_agents")
 
 # --- POST routes ----------------------------------------------------------
 ROUTER.add("POST", r"/reporting/engagements", "post_create_engagement")
-ROUTER.add(
-    "POST", r"/reporting/engagements/(?P<engagement_id>[^/]+)/assets", "post_add_asset"
-)
+ROUTER.add("POST", r"/reporting/engagements/(?P<engagement_id>[^/]+)/assets", "post_add_asset")
 ROUTER.add(
     "POST",
     r"/reporting/engagements/(?P<engagement_id>[^/]+)/assets/(?P<asset_id>[^/]+)/delete",
@@ -505,6 +507,37 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 filters=filters,
             ),
         )
+
+    def page_engagement_traffic(self, cap):
+        filters = {
+            key: self.params.get(key) or None
+            for key in ("host", "method", "status", "q", "capture", "execution")
+        }
+        traffic = api.get_engagement_traffic(
+            cap["engagement_id"], filters, offset=self.params.get("offset", "0")
+        )
+        if not traffic:
+            self._send_html(404, "<h1>Engagement not found</h1>")
+            return
+        self._send_html(
+            200,
+            render(
+                "engagement_traffic.html",
+                page="engagements",
+                stats=self._stats(),
+                traffic=traffic,
+                filters=filters,
+            ),
+        )
+
+    def api_traffic_flow(self, cap):
+        from state.traffic import get_flow
+
+        flow = get_flow(cap["flow_id"], max_body_chars=200_000)
+        if flow is None:
+            self._send_json(404, {"error": "Not found"})
+        else:
+            self._send_json(200, flow)
 
     def redirect_engagements(self, cap):
         self.send_response(302)

@@ -3,6 +3,7 @@ import os
 import traceback
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
+from urllib.parse import unquote, urlsplit
 
 try:
     from playwright.sync_api import sync_playwright
@@ -28,6 +29,26 @@ def _env_flag(name: str, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _proxy_option(proxy_url):
+    """Playwright's proxy dict; credentials in the URL become username/password.
+
+    Browsers never take credentials from the server URL, and the recording
+    proxy needs them to know which agent sent the traffic.
+    """
+    if not proxy_url:
+        return None
+    parts = urlsplit(proxy_url)
+    if not parts.username:
+        return {"server": proxy_url}
+    host = parts.hostname or ""
+    server = f"{parts.scheme or 'http'}://{host}" + (f":{parts.port}" if parts.port else "")
+    return {
+        "server": server,
+        "username": unquote(parts.username),
+        "password": unquote(parts.password or ""),
+    }
 
 
 def _env_int(name: str, default: int = 0) -> int:
@@ -235,9 +256,9 @@ class BaseBrowserSkill(ABC):
         Override to add headers, viewport, etc.
         """
         options = {}
-        proxy_url = os.environ.get("BROWSER_PROXY")
-        if proxy_url:
-            options["proxy"] = {"server": proxy_url}
+        proxy = _proxy_option(os.environ.get("BROWSER_PROXY"))
+        if proxy:
+            options["proxy"] = proxy
         storage_state = self._storage_state_path()
         if storage_state:
             options["storage_state"] = storage_state
@@ -281,9 +302,9 @@ class BaseBrowserSkill(ABC):
         slow_mo = _env_int("PLAYWRIGHT_SLOW_MO_MS")
         if slow_mo > 0:
             options["slow_mo"] = slow_mo
-        proxy_url = os.environ.get("BROWSER_PROXY")
-        if proxy_url:
-            options["proxy"] = {"server": proxy_url}
+        proxy = _proxy_option(os.environ.get("BROWSER_PROXY"))
+        if proxy:
+            options["proxy"] = proxy
         # Camoufox-native evasion knobs. Off by default to keep behaviour
         # predictable; opt in per-spawn via env if a target needs them.
         if _env_flag("CAMOUFOX_HUMANIZE"):

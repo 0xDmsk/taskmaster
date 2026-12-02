@@ -259,6 +259,35 @@ hosts with nothing mapped under them (probe / port-scan them), apps with no endp
 (crawl them), non-web services never tested, and enumeration / exploitation work not
 linked to any surface item.
 
+## Recorded traffic (recording proxy)
+
+`spawn_agent(record_traffic=true)` routes the agent through Taskmaster's recording proxy:
+a single mitmproxy container (started on demand, reachable only on the Docker bridge,
+never published to the host) whose CA the agent trusts automatically. Every HTTP(S)
+request the agent makes — skills, python actions, curl, the browser — is stored and
+**attributed to the execution that made it**, so evidence is what actually went over the
+wire rather than what a tool reported. Use it for any engagement whose findings you will
+need to evidence; it costs nothing to the agent.
+
+- **Browse:** `list_traffic` (filter by `engagement_id`, `execution_id`, `host`, `method`,
+  `status_code`, `url_contains`) and `get_traffic_flow` for headers and bodies. The
+  dashboard's engagement **Traffic** page shows the same.
+- **Capture gaps are explicit.** `list_traffic.capture_gaps` lists hosts the proxy could
+  not see into: `tls_failed` (the client rejected the interception certificate —
+  certificate pinning, a tool with its own CA store) and `error` (upstream failure). No
+  traffic for such a host is a gap in the record, not proof nothing happened; say so
+  rather than concluding from silence.
+- **Secrets are redacted before storage:** credential headers and cookie values become
+  `[REDACTED:<hash8>]` (equal hashes mean equal values, so you can still tell two sessions
+  apart), sensitive query/form/JSON fields are masked, and a secret seen in a header is
+  masked wherever it reappears. Never try to recover them from traffic; session material
+  comes from `/session` as usual.
+- **Burp at the same time:** set `TASKMASTER_RECORDER_UPSTREAM=http://host.docker.internal:8080`
+  on the server so the recorder forwards through Burp. `record_traffic` and `proxy_url`
+  are mutually exclusive on one spawn.
+- **If Taskmaster was down** while the agent worked, the recorder spools flows to disk;
+  `recorder_status(ingest_spool=true)` stores them.
+
 ## MCP tool map
 
 - **Orchestration:** `request_security_action`, `request_playbook`, `request_batch`
@@ -276,6 +305,8 @@ linked to any surface item.
   deciding what to do next.
 - **Surface inventory:** `upsert_surface_items`, `list_surface_items` (+ `surface_refs` on
   `request_security_action` / `request_batch` / report-finding tools).
+- **Recorded traffic:** `list_traffic`, `get_traffic_flow`, `recorder_status`
+  (+ `record_traffic` on `spawn_agent`; the recorder itself calls the `record_traffic` tool).
 - **Reporting:** `create_reporting_engagement`, `list_reporting_engagements`,
   `create_reporting_finding`, `get_reporting_finding`, `update_reporting_finding`,
   `add_reporting_finding_evidence`, `add_reporting_finding_reference`,

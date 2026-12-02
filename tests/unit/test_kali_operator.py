@@ -157,3 +157,32 @@ class TestSkillPathway:
         # Should have proper envelope structure regardless of success/failure
         assert "skill" in parsed
         assert "errors" in parsed
+
+
+class TestConfigureProxychains:
+    CONF = "strict_chain\n[ProxyList]\nsocks4 127.0.0.1 9050\n"
+
+    def _run(self, tmp_path, monkeypatch, proxy):
+        import executors.kali_operator as op
+
+        conf = tmp_path / "proxychains4.conf"
+        conf.write_text(self.CONF)
+        real_exists, real_open = os.path.exists, open
+
+        def fake_path(path):
+            return str(conf) if path == "/etc/proxychains4.conf" else path
+
+        monkeypatch.setenv("HTTP_PROXY", proxy)
+        monkeypatch.setattr(op.os.path, "exists", lambda p: real_exists(fake_path(p)))
+        monkeypatch.setattr("builtins.open", lambda p, *a, **k: real_open(fake_path(p), *a, **k))
+        op.configure_proxychains()
+        monkeypatch.undo()
+        return conf.read_text()
+
+    def test_plain_proxy(self, tmp_path, monkeypatch):
+        text = self._run(tmp_path, monkeypatch, "http://burp:8080")
+        assert "http burp 8080\n" in text and "socks4" not in text
+
+    def test_credentials_passed_through(self, tmp_path, monkeypatch):
+        text = self._run(tmp_path, monkeypatch, "http://kali-agent-1:record@172.17.0.9:8080")
+        assert "http 172.17.0.9 8080 kali-agent-1 record\n" in text

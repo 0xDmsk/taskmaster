@@ -1816,3 +1816,20 @@ body.graph-overlay-open { overflow: hidden; }
 .cov-discovered { color: var(--text-secondary); border-color: var(--border); }
 #lineage-graph { margin-top: 1.5rem; }
 .page-actions { display: flex; gap: 0.5rem; align-items: center; }
+
+/* --- Recorded traffic (engagement_traffic.html) --- */
+.traffic-filter { margin: 0.75rem 0; }
+.traffic-gaps code { font-family: var(--mono); }
+.traffic-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 40%); gap: 0.75rem; align-items: start; }
+.traffic-table td { vertical-align: top; }
+.traffic-row.capture-tls_failed td, .traffic-row.capture-error td { background: rgba(248, 81, 73, 0.08); }
+.traffic-status { font-family: var(--mono); font-size: 0.8rem; }
+.traffic-status.s2 { color: #3fb950; }
+.traffic-status.s3 { color: #58a6ff; }
+.traffic-status.s4 { color: #d29922; }
+.traffic-status.s5 { color: #f85149; }
+.traffic-drawer { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow: auto; }
+.traffic-part h4 { margin: 0.75rem 0 0.25rem; font-size: 0.8rem; color: var(--text-secondary); }
+.traffic-pre { font-family: var(--mono); font-size: 0.75rem; white-space: pre-wrap; word-break: break-all; background: var(--bg-tertiary); padding: 0.5rem; border-radius: 4px; margin: 0; max-height: 24rem; overflow: auto; }
+.traffic-pager { display: flex; gap: 0.75rem; align-items: center; justify-content: center; margin: 0.75rem 0; }
+@media (max-width: 900px) { .traffic-layout { grid-template-columns: 1fr; } .traffic-drawer { position: static; max-height: none; } }

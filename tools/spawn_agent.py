@@ -5,6 +5,10 @@ import uuid
 
 import config
 from targeting import normalize_taskmaster_host
+from tools.recorder import agent_docker_args, ensure_recorder, wrap_command
+
+# Commands baked into images as CMD, for when spawn_agent must wrap them.
+_IMAGE_DEFAULT_CMD = {"playwright": "/usr/local/bin/playwright-entrypoint"}
 
 
 def _bool_arg(value, default=False):
@@ -77,6 +81,22 @@ def handle_spawn_agent(arguments):
     # networks directly, so the only reason to set a proxy here is when the
     # caller explicitly wants traffic to flow through Burp (or similar).
     proxy_url = arguments.get("proxy_url") or ""
+    # Recording proxy (tools/recorder.py): opt-in per spawn. It replaces
+    # proxy_url — chain into Burp with TASKMASTER_RECORDER_UPSTREAM instead.
+    record_traffic = _bool_arg(arguments.get("record_traffic"))
+    if record_traffic and proxy_url:
+        return {
+            "status": "error",
+            "message": (
+                "record_traffic and proxy_url are mutually exclusive; set "
+                "TASKMASTER_RECORDER_UPSTREAM to chain the recorder into another proxy."
+            ),
+        }
+    if record_traffic and agent_type == "reporting":
+        return {
+            "status": "error",
+            "message": "record_traffic does not apply to reporting agents (no target traffic).",
+        }
     interactive_hold_ms = (
         arguments.get("interactive_hold_ms")
         or env_vars.get("PLAYWRIGHT_INTERACTIVE_HOLD_MS")
@@ -192,7 +212,14 @@ def handle_spawn_agent(arguments):
         ]
     )
 
-    if proxy_url:
+    recorder = None
+    if record_traffic:
+        try:
+            recorder = ensure_recorder(taskmaster_host, taskmaster_port)
+        except RuntimeError as exc:
+            return {"status": "error", "message": str(exc)}
+        cmd.extend(agent_docker_args(recorder, agent_id, f"{taskmaster_host},localhost,127.0.0.1"))
+    elif proxy_url:
         cmd.extend(
             [
                 "-e",
@@ -253,8 +280,12 @@ def handle_spawn_agent(arguments):
         cmd.extend(["-e", f"AGENT_MISSION={mission}"])
 
     cmd.append(image_name)
-    if operator_cmd:
-        cmd.append(operator_cmd)
+    container_cmd = [operator_cmd] if operator_cmd else []
+    if recorder:
+        # Trust the recorder CA before the operator starts; the playwright image
+        # has no operator_cmd, so name its default entrypoint explicitly.
+        container_cmd = wrap_command(container_cmd or [_IMAGE_DEFAULT_CMD[agent_type]])
+    cmd.extend(container_cmd)
 
     try:
         # Run container command
@@ -269,6 +300,11 @@ def handle_spawn_agent(arguments):
             "interactive_browser": interactive_browser,
             "browser_engine": browser_engine if agent_type == "playwright" else None,
             "novnc_url": novnc_url,
+            "recording": (
+                {"proxy": f"{recorder['address']}:{recorder['port']}", "executor_id": agent_id}
+                if recorder
+                else None
+            ),
         }
     except subprocess.CalledProcessError as e:
         return {"status": "error", "message": f"Failed to spawn agent: {e.stderr}"}

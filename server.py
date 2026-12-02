@@ -50,6 +50,12 @@ from tools.update_threat_model_entry import handle_update_threat_model_entry
 from tools.delete_threat_model_entry import handle_delete_threat_model_entry
 from tools.export_threat_model_markdown import handle_export_threat_model_markdown
 from tools.upsert_surface_items import handle_upsert_surface_items
+from tools.traffic import (
+    handle_get_traffic_flow,
+    handle_list_traffic,
+    handle_record_traffic,
+    handle_recorder_status,
+)
 from state.reporting import FINDING_CATEGORY_ORDER
 
 
@@ -353,6 +359,21 @@ TOOLS = {
                         "configured to match."
                     ),
                 },
+                "record_traffic": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": (
+                        "Route the agent through Taskmaster's recording proxy "
+                        "(mitmproxy, started on demand, not published to the "
+                        "host). Every HTTP(S) request it makes is stored, "
+                        "secrets redacted, and attributed to the execution "
+                        "that made it — browse with list_traffic / "
+                        "get_traffic_flow. The agent trusts the recorder CA "
+                        "automatically. Not for reporting agents; mutually "
+                        "exclusive with proxy_url (chain into Burp with "
+                        "TASKMASTER_RECORDER_UPSTREAM)."
+                    ),
+                },
                 "session_dir": {
                     "type": "string",
                     "description": (
@@ -515,6 +536,75 @@ TOOLS = {
                 "execution_id": {"type": "string"},
                 "executor_id": {"type": "string"},
             },
+        },
+    },
+    "record_traffic": {
+        "description": (
+            "Store HTTP flows captured by the recording proxy. Recorder-internal: "
+            "called by executors/recorder/recorder_addon.py, not by the orchestrator. "
+            "Each flow is attributed to the execution its executor_id was running at "
+            "the flow's timestamp; secrets are redacted before storage."
+        ),
+        "handler": handle_record_traffic,
+        "inputSchema": {
+            "type": "object",
+            "required": ["flows"],
+            "properties": {"flows": {"type": "array", "items": {"type": "object"}}},
+        },
+    },
+    "list_traffic": {
+        "description": (
+            "List HTTP flows recorded by the recording proxy (agents spawned with "
+            "record_traffic), newest first, without bodies. Filter by engagement, "
+            "execution, host, method, status or URL substring. capture_gaps lists, per "
+            "host, flows the proxy could NOT record (tls_failed: the client rejected "
+            "the interception certificate, e.g. pinning; error: upstream failure) — "
+            "absence of traffic for such a host is a capture gap, not proof of "
+            "inactivity."
+        ),
+        "handler": handle_list_traffic,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "engagement_id": {"type": "string"},
+                "execution_id": {"type": "string"},
+                "host": {"type": "string"},
+                "url_contains": {"type": "string"},
+                "method": {"type": "string"},
+                "status_code": {"type": "integer"},
+                "capture": {"type": "string", "enum": ["recorded", "error", "tls_failed"]},
+                "limit": {"type": "integer", "default": 50, "maximum": 500},
+                "offset": {"type": "integer", "default": 0},
+            },
+        },
+    },
+    "get_traffic_flow": {
+        "description": (
+            "One recorded flow with request/response headers and bodies (text, or b64 "
+            "when binary). Secrets appear as [REDACTED:<hash8>]; equal hashes mean "
+            "equal values."
+        ),
+        "handler": handle_get_traffic_flow,
+        "inputSchema": {
+            "type": "object",
+            "required": ["flow_id"],
+            "properties": {
+                "flow_id": {"type": "string"},
+                "include_bodies": {"type": "boolean", "default": True},
+                "max_body_chars": {"type": "integer", "default": 20000},
+            },
+        },
+    },
+    "recorder_status": {
+        "description": (
+            "Recording proxy status: running, bridge address, CA path, and flows "
+            "spooled because Taskmaster was unreachable. ingest_spool=true stores the "
+            "spooled flows and clears the spool."
+        ),
+        "handler": handle_recorder_status,
+        "inputSchema": {
+            "type": "object",
+            "properties": {"ingest_spool": {"type": "boolean", "default": False}},
         },
     },
     "complete_execution": {

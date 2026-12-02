@@ -57,7 +57,14 @@ def configure_proxychains():
             if line.strip().startswith("[ProxyList]"):
                 new_lines.append(line)
                 in_proxy_list = True
-                new_lines.append(f"http {proxy_host} {proxy_port}\n")
+                # proxychains4 takes credentials positionally; the recording
+                # proxy needs them to attribute traffic to this agent.
+                creds = ""
+                if parsed.username:
+                    user = urllib.parse.unquote(parsed.username)
+                    password = urllib.parse.unquote(parsed.password or "")
+                    creds = f" {user} {password}"
+                new_lines.append(f"http {proxy_host} {proxy_port}{creds}\n")
                 continue
 
             if in_proxy_list:
