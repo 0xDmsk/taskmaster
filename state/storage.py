@@ -413,6 +413,7 @@ CREATE TABLE IF NOT EXISTS surface_items (
     parent_id TEXT,
     attack_surface_ref TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
+    attrs TEXT NOT NULL DEFAULT '{}',
     source TEXT NOT NULL DEFAULT 'llm',
     created_at TEXT NOT NULL,
     created_by TEXT NOT NULL DEFAULT 'system',
@@ -450,6 +451,9 @@ _REQUIRED_COLUMNS = {
         "interpretation": "TEXT",
         "engagement_id": "TEXT",
         "depends_on": "TEXT",
+    },
+    "surface_items": {
+        "attrs": "TEXT NOT NULL DEFAULT '{}'",
     },
     "threat_models": {
         "review_date": "TEXT",

@@ -167,3 +167,27 @@ def test_no_surface_suggestions_without_inventory():
     _complete("e", interpretation="ok")
     result = handle_suggest_next_action({"engagement_id": eng})
     assert not {c for c in _categories(result) if c.startswith("surface_")}
+
+
+def test_asset_tree_gaps_are_flagged():
+    from state.reporting import create_engagement
+    from state.surface import upsert_surface_items
+
+    eng = create_engagement("Assets Co")["engagement_id"]
+    upsert_surface_items(
+        eng,
+        [
+            {"kind": "host", "name": "bare.example.com"},
+            {"kind": "app", "url": "https://empty.example.com"},
+            {"kind": "service", "host": "db.example.com", "port": 5432, "service": "postgresql"},
+            # 443 on a host that has a default-port app is covered by that app.
+            {"kind": "service", "host": "web.example.com", "port": 443, "service": "https"},
+            "GET https://web.example.com/a",
+        ],
+    )
+    result = handle_suggest_next_action({"engagement_id": eng})
+    assert _by_category(result, "surface_host_unscanned")["surface_refs"] == ["HOST-1"]
+    app_gap = _by_category(result, "surface_app_unmapped")
+    assert app_gap["surface_refs"] == ["APP-1"]
+    assert app_gap["priority"] == "medium"
+    assert _by_category(result, "surface_service_untested")["surface_refs"] == ["SVC-1"]

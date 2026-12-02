@@ -60,7 +60,7 @@ REQUEST_SECURITY_ACTION_SCHEMA = {
             "type": "array",
             "items": {"type": "string"},
             "description": (
-                "Optional surface items this action tests: EP-n / FN-n refs, or "
+                "Optional surface items this action tests: EP-n / FN-n / asset (HOST-n, SVC-n, APP-n, ...) refs, or "
                 "endpoints like 'GET /api/x'. Requires engagement_id."
             ),
         },

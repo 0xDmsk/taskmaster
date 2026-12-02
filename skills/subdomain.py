@@ -34,7 +34,8 @@ class GobusterDns(BaseSkill):
             "domain": self._domain,
             "subdomains_found": len(found),
             "subdomains": found,
-            "endpoints": list(found),  # hosts, for the surface inventory
+            # Hosts for the engagement surface inventory's asset tree (state/surface.py).
+            "assets": [{"kind": "host", "name": h} for h in found],
         }
 
 
@@ -81,5 +82,6 @@ class SubfinderEnum(BaseSkill):
             "domain": self._domain,
             "subdomains_found": len(subdomains),
             "subdomains": subdomains,
-            "endpoints": list(subdomains),  # hosts, for the surface inventory
+            # Hosts for the engagement surface inventory's asset tree (state/surface.py).
+            "assets": [{"kind": "host", "name": h} for h in subdomains],
         }

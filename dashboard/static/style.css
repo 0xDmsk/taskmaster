@@ -1734,6 +1734,7 @@ details.agent-output[open] > summary .ao-toggle {
 .graph-legend .lg-asset { border-color: #39c5cf; border-radius: 50%; }
 .graph-legend .lg-goal { border-color: #3fb950; border-radius: 50%; }
 .graph-legend .lg-surface { border-color: #a371f7; }
+.graph-legend .lg-network { border-color: #58a6ff; clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%); }
 .graph-legend .lg-gap { border-color: transparent; background: rgba(248,81,73,0.45); }
 .graph-legend .lg-edge::before { content: ""; width: 18px; border-top: 2px solid; display: inline-block; }
 .graph-legend .lg-depends_on::before { border-color: #8b949e; }
@@ -1794,6 +1795,10 @@ body.graph-overlay-open { overflow: hidden; }
 .surface-group td { background: var(--bg-tertiary); font-weight: 600; font-size: 0.85rem; }
 .surface-ref { font-family: var(--mono); font-size: 0.78rem; color: var(--text-secondary); white-space: nowrap; }
 .surface-endpoint { font-family: var(--mono); font-size: 0.8rem; word-break: break-all; }
+.surface-section-title { margin: 1.25rem 0 0.5rem; }
+.asset-tree { margin-bottom: 0.5rem; }
+.asset-kind { display: inline-block; min-width: 3.6rem; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; color: #39a0cf; }
+.asset-detail { font-size: 0.8rem; color: var(--text-secondary); }
 .surface-coverage { float: right; font-weight: 400; color: var(--text-secondary); font-size: 0.8rem; }
 .cov-cell { font-family: var(--mono); color: #a371f7; font-weight: 600; }
 .cov-cell.zero { color: var(--text-muted); font-weight: 400; }

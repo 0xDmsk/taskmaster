@@ -47,7 +47,8 @@ class NmapScan(BaseSkill):
     def parse_output(self, stdout: str, stderr: str, exit_code: int) -> dict:
         self._artifacts.append(self._xml_output)
         try:
-            return {"hosts": self._parse_nmap_xml(self._xml_output)}
+            hosts = self._parse_nmap_xml(self._xml_output)
+            return {"hosts": hosts, "assets": self._assets(hosts)}
         except Exception as e:
             self._errors.append(f"XML parse failed: {e}")
             return {"raw_stdout": stdout}
@@ -84,6 +85,41 @@ class NmapScan(BaseSkill):
                         p["product"] = service.get("product", "")
                     ports.append(p)
 
-            hosts.append({"ip": ip, "ports": ports})
+            # The name nmap was given (type="user"), so services hang off the
+            # hostname the engagement knows rather than a bare address.
+            hostname = ""
+            for name in host.findall("hostnames/hostname"):
+                if name.get("type") == "user" or not hostname:
+                    hostname = name.get("name", "")
+
+            hosts.append({"ip": ip, "hostname": hostname, "ports": ports})
 
         return hosts
+
+    @staticmethod
+    def _assets(hosts: list[dict]) -> list[dict]:
+        """Hosts/IPs and their open services, for the surface inventory's asset tree."""
+        assets = []
+        for host in hosts:
+            name = host.get("hostname") or host.get("ip")
+            if not name:
+                continue
+            if host.get("hostname") and host.get("ip"):
+                assets.append({"kind": "host", "name": host["hostname"], "ips": [host["ip"]]})
+            else:
+                assets.append({"kind": "ip", "name": name})
+            for port in host.get("ports", []):
+                if port.get("state") != "open":
+                    continue
+                assets.append(
+                    {
+                        "kind": "service",
+                        "host": name,
+                        "port": port["id"],
+                        "proto": port.get("protocol") or "tcp",
+                        "service": port.get("service", ""),
+                        "product": port.get("product", ""),
+                        "version": port.get("version", ""),
+                    }
+                )
+        return assets

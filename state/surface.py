@@ -1,7 +1,14 @@
 """Surface inventory: the functionalities and endpoints mapped for an engagement.
 
-Items are functionalities (``FN-n``) and endpoints (``EP-n``, optionally under a
-functionality). Links tie an item to the executions that ``discovered`` or
+Items are functionalities (``FN-n``), endpoints (``EP-n``, optionally under a
+functionality) and network assets forming a tree above the endpoints:
+domain (``DOM-n``) → host (``HOST-n``) → service (``SVC-n``, host:port/proto) →
+app (``APP-n``, one web origin) → endpoint. IPs (``IP-n``) are roots of their own
+services; a host's resolved addresses are kept in ``attrs.ips``. Storing an
+endpoint, service or host creates the missing ancestors, so the tree fills in
+from ordinary endpoint discovery. An endpoint's app is derived from its host
+(``APP <host>``) rather than stored, because ``parent_id`` on an endpoint already
+means its functionality. Links tie an item to the executions that ``discovered`` or
 ``tested`` it and to the report findings that it ``affects``. Coverage status
 is derived from the links on read, never stored, so it can't drift.
 
@@ -10,12 +17,19 @@ Population rides on calls the orchestrator already makes:
   (``ingest_execution_endpoints``) as ``discovered`` links;
 - ``surface_refs`` on ``request_security_action`` creates ``tested`` links;
 - ``surface_refs`` on report findings creates ``affects`` links;
+- envelopes carrying ``findings.assets`` (hosts, IPs, services, apps) are
+  ingested the same way;
 - ``upsert_surface_items`` covers knowledge that isn't an execution (scoping
   docs, OpenAPI specs).
+
+Asset coverage is rolled up the tree on read: an asset is ``vulnerable`` if
+anything under it is, ``tested`` if it was tested itself or every leaf under it
+was, and carries ``coverage = {total, covered}`` over its leaves.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
@@ -27,14 +41,46 @@ from state.storage import _connect, get_execution_by_id
 
 logger = logging.getLogger(__name__)
 
-KINDS = {"functionality", "endpoint"}
+ASSET_KINDS = ("domain", "host", "ip", "service", "app")
+KINDS = {"functionality", "endpoint", *ASSET_KINDS}
 RELS = {"discovered", "tested", "affects"}
 SOURCES = {"skill", "sandbox", "llm", "import"}
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
 STATUS_ORDER = ["vulnerable", "tested", "in_progress", "discovered"]
 
-_REF_PREFIX = {"functionality": "FN", "endpoint": "EP"}
-_REF_RE = re.compile(r"^(FN|EP)-\d+$", re.IGNORECASE)
+_REF_PREFIX = {
+    "functionality": "FN",
+    "endpoint": "EP",
+    "domain": "DOM",
+    "host": "HOST",
+    "ip": "IP",
+    "service": "SVC",
+    "app": "APP",
+}
+_REF_RE = re.compile(r"^(FN|EP|DOM|HOST|IP|SVC|APP)-\d+$", re.IGNORECASE)
+# Display / sort order of kinds: the asset tree top-down, then the app layer.
+KIND_ORDER = ["domain", "host", "ip", "service", "app", "functionality", "endpoint"]
+# Second-level public suffixes under which the registrable domain has three
+# labels. A heuristic, not the Public Suffix List: good enough to group hosts.
+_MULTI_SUFFIX_TEXT = (
+    "co.uk org.uk ac.uk gov.uk ltd.uk plc.uk me.uk com.au net.au org.au edu.au gov.au "
+    "co.nz org.nz co.jp ne.jp or.jp co.kr co.in co.il co.za com.br com.cn com.hk com.mx "
+    "com.sg com.tr com.tw com.ar com.my com.ph com.ua com.pl"
+)
+_MULTI_SUFFIXES = set(_MULTI_SUFFIX_TEXT.split())
+# Extra keys accepted on an asset item and kept in ``attrs``.
+_ATTR_KEYS = (
+    "ips",
+    "product",
+    "version",
+    "state",
+    "title",
+    "status_code",
+    "technologies",
+    "server",
+    "cname",
+    "banner",
+)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
@@ -125,10 +171,14 @@ def _functionality_key(name: str) -> str:
     return "FN " + " ".join(name.lower().split())
 
 
+def _ref_number_sql(column: str = "ref") -> str:
+    return f"CAST(SUBSTR({column}, INSTR({column}, '-') + 1) AS INTEGER)"
+
+
 def _next_ref(conn, engagement_id: str, kind: str) -> str:
     prefix = _REF_PREFIX[kind]
     row = conn.execute(
-        "SELECT MAX(CAST(SUBSTR(ref, 4) AS INTEGER)) FROM surface_items "
+        f"SELECT MAX({_ref_number_sql()}) FROM surface_items "
         "WHERE engagement_id = ? AND kind = ?",
         (engagement_id, kind),
     ).fetchone()
@@ -151,6 +201,30 @@ def _item_by_ref(conn, engagement_id: str, ref: str) -> dict | None:
     return dict(row) if row else None
 
 
+def _merge_attrs(existing: dict, incoming: dict) -> dict:
+    """Fill missing keys; union lists. Curated values are never overwritten."""
+    merged = dict(existing)
+    for key, value in incoming.items():
+        if value in (None, "", [], {}):
+            continue
+        current = merged.get(key)
+        if isinstance(current, list) and isinstance(value, list):
+            merged[key] = current + [v for v in value if v not in current]
+        elif current in (None, "", [], {}):
+            merged[key] = value
+    return merged
+
+
+def _load_attrs(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    try:
+        parsed = json.loads(raw) if raw else {}
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _upsert(conn, engagement_id: str, fields: dict, source: str, created_by: str) -> dict:
     """Insert an item, or fill blanks on the existing one with the same key."""
     row = conn.execute(
@@ -160,6 +234,7 @@ def _upsert(conn, engagement_id: str, fields: dict, source: str, created_by: str
     now = _now()
     if row:
         existing = dict(row)
+        existing["attrs"] = _load_attrs(existing.get("attrs"))
         # Never overwrite curated data with later discovery: only fill empties.
         fill = {
             k: v
@@ -168,11 +243,15 @@ def _upsert(conn, engagement_id: str, fields: dict, source: str, created_by: str
             and v
             and not existing.get(k)
         }
+        attrs = _merge_attrs(existing["attrs"], fields.get("attrs") or {})
+        if attrs != existing["attrs"]:
+            fill["attrs"] = attrs
         if fill:
             sets = ", ".join(f"{k} = ?" for k in fill)
+            values = [json.dumps(v) if k == "attrs" else v for k, v in fill.items()]
             conn.execute(
                 f"UPDATE surface_items SET {sets}, updated_at = ? WHERE item_id = ?",
-                [*fill.values(), now, existing["item_id"]],
+                [*values, now, existing["item_id"]],
             )
             existing.update(fill)
         return existing
@@ -191,6 +270,7 @@ def _upsert(conn, engagement_id: str, fields: dict, source: str, created_by: str
         "parent_id": fields.get("parent_id"),
         "attack_surface_ref": fields.get("attack_surface_ref") or "",
         "description": fields.get("description") or "",
+        "attrs": fields.get("attrs") or {},
         "source": source,
         "created_at": now,
         "created_by": created_by,
@@ -199,9 +279,203 @@ def _upsert(conn, engagement_id: str, fields: dict, source: str, created_by: str
     cols = ", ".join(item)
     conn.execute(
         f"INSERT INTO surface_items ({cols}) VALUES ({', '.join('?' for _ in item)})",
-        list(item.values()),
+        [json.dumps(v) if k == "attrs" else v for k, v in item.items()],
     )
     return item
+
+
+# --- Asset tree ---------------------------------------------------------------
+
+
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def registrable_domain(hostname: str) -> str:
+    """``api.eu.example.co.uk`` → ``example.co.uk`` (heuristic; see _MULTI_SUFFIXES)."""
+    labels = [l for l in hostname.lower().strip(".").split(".") if l]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    if ".".join(labels[-2:]) in _MULTI_SUFFIXES:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def _bare_host(value: str) -> str:
+    """A hostname or IP from a host, ``host:port`` or URL string ("" if none)."""
+    value = (value or "").strip().lower()
+    if not value:
+        return ""
+    if "://" in value:
+        return (urlsplit(value).hostname or "").strip(".")
+    if _is_ip(value.strip("[]")):
+        return value.strip("[]")
+    return (urlsplit("//" + value).hostname or "").strip(".")
+
+
+def _split_app_host(app_host: str) -> tuple[str, int | None]:
+    """``h.example.com:8443`` → (``h.example.com``, 8443); IPv6 without a port as-is."""
+    if app_host.count(":") == 1:
+        name, _, port = app_host.partition(":")
+        if port.isdigit():
+            return name, int(port)
+    return app_host, None
+
+
+def _asset_fields(kind: str, value: str, **extra) -> dict:
+    fields = {"kind": kind, "host": value, "key": f"{_REF_PREFIX[kind]} {value}"}
+    fields.update({k: v for k, v in extra.items() if v})
+    return fields
+
+
+def _store_asset(conn, engagement_id, fields, source, created_by) -> dict:
+    return _upsert(conn, engagement_id, fields, source, created_by)
+
+
+def _host_chain(conn, engagement_id, hostname, source, created_by, attrs=None) -> dict:
+    """The host (under its domain) or IP item for ``hostname``, created if missing."""
+    if _is_ip(hostname):
+        return _store_asset(
+            conn, engagement_id, _asset_fields("ip", hostname, attrs=attrs), source, created_by
+        )
+    domain = _store_asset(
+        conn,
+        engagement_id,
+        _asset_fields("domain", registrable_domain(hostname)),
+        source,
+        created_by,
+    )
+    attrs = dict(attrs or {})
+    ips = [ip for ip in attrs.get("ips") or [] if isinstance(ip, str) and _is_ip(ip)]
+    if ips:
+        attrs["ips"] = ips
+        for ip in ips:
+            _store_asset(conn, engagement_id, _asset_fields("ip", ip), source, created_by)
+    fields = _asset_fields("host", hostname, parent_id=domain["item_id"], attrs=attrs)
+    return _store_asset(conn, engagement_id, fields, source, created_by)
+
+
+def _service_chain(
+    conn, engagement_id, hostname, port, proto, source, created_by, name="", attrs=None
+) -> dict:
+    parent = _host_chain(conn, engagement_id, hostname, source, created_by)
+    fields = _asset_fields(
+        "service",
+        f"{hostname}:{port}/{proto or 'tcp'}",
+        name=name,
+        parent_id=parent["item_id"],
+        attrs=attrs,
+    )
+    return _store_asset(conn, engagement_id, fields, source, created_by)
+
+
+def _app_chain(conn, engagement_id, app_host, source, created_by, attrs=None) -> dict:
+    """The app item for an endpoint-style host (``h:8443``, ``myapp://x``).
+
+    A non-default port puts the app under that service; a default port (which
+    endpoint normalization drops) puts it directly under the host.
+    """
+    parent_id = None
+    if "://" not in app_host:
+        hostname, port = _split_app_host(app_host)
+        if port:
+            parent = _service_chain(conn, engagement_id, hostname, port, "tcp", source, created_by)
+        else:
+            parent = _host_chain(conn, engagement_id, hostname, source, created_by)
+        parent_id = parent["item_id"]
+    fields = _asset_fields("app", app_host, parent_id=parent_id, attrs=attrs)
+    return _store_asset(conn, engagement_id, fields, source, created_by)
+
+
+def _attrs_from(item: dict) -> dict:
+    attrs = dict(item.get("attrs") or {}) if isinstance(item.get("attrs"), dict) else {}
+    for key in _ATTR_KEYS:
+        if item.get(key) not in (None, "", []):
+            attrs.setdefault(key, item[key])
+    if "tech" in item and "technologies" not in attrs:
+        attrs["technologies"] = item["tech"]
+    if isinstance(attrs.get("ips"), str):
+        attrs["ips"] = [attrs["ips"]]
+    return attrs
+
+
+def classify_asset(value: str) -> dict:
+    """Read a bare asset string: a URL is an app, ``host:port`` a service, else a host/IP."""
+    value = (value or "").strip()
+    if "://" in value:
+        return {"kind": "app", "url": value}
+    name, port = _split_app_host(value)
+    if port:
+        return {"kind": "service", "host": name, "port": port}
+    return {"kind": "ip" if _is_ip(value.strip("[]")) else "host", "name": value}
+
+
+def _store_asset_item(conn, engagement_id, item, kind, source, created_by) -> dict:
+    """Validate one asset input and store it with its ancestors."""
+    attrs = _attrs_from(item)
+    common = {
+        "name": _clean_text(item.get("name")).strip(),
+        "description": _clean_text(item.get("description")).strip(),
+        "attack_surface_ref": _clean_text(item.get("attack_surface_ref")).strip(),
+    }
+    if kind == "app":
+        raw = item.get("url") or item.get("host") or item.get("name") or ""
+        raw = raw if "://" in raw else f"//{raw}"
+        app_host = _split_host(urlsplit(raw))
+        if not app_host:
+            raise ValueError("app requires a url or host")
+        stored = _app_chain(conn, engagement_id, app_host, source, created_by, attrs=attrs)
+        sample = item.get("url")
+    elif kind == "service":
+        hostname = _bare_host(str(item.get("host") or item.get("ip") or ""))
+        try:
+            port = int(item.get("port"))
+        except (TypeError, ValueError):
+            raise ValueError("service requires a host and a numeric port") from None
+        if not hostname:
+            raise ValueError("service requires a host and a numeric port")
+        stored = _service_chain(
+            conn,
+            engagement_id,
+            hostname,
+            port,
+            str(item.get("proto") or item.get("protocol") or "tcp").lower(),
+            source,
+            created_by,
+            name=_clean_text(item.get("service") or item.get("name")).strip(),
+            attrs=attrs,
+        )
+        common["name"] = ""
+        sample = None
+    else:
+        hostname = _bare_host(str(item.get("name") or item.get("host") or item.get("ip") or ""))
+        if not hostname:
+            raise ValueError(f"{kind} requires a name")
+        if kind == "domain":
+            if _is_ip(hostname):
+                raise ValueError("a domain can't be an IP address")
+            stored = _store_asset(
+                conn,
+                engagement_id,
+                _asset_fields("domain", hostname, attrs=attrs),
+                source,
+                created_by,
+            )
+        else:
+            # A "host" that is an IP is stored as an ip, and vice versa.
+            stored = _host_chain(conn, engagement_id, hostname, source, created_by, attrs=attrs)
+        common["name"] = ""
+        sample = None
+    fill = {k: v for k, v in common.items() if v}
+    if sample:
+        fill["sample_url"] = sample
+    if fill:
+        stored = _upsert(conn, engagement_id, {"key": stored["key"], **fill}, source, created_by)
+    return stored
 
 
 def _resolve_parent(conn, engagement_id: str, parent: Any, source: str, created_by: str):
@@ -218,8 +492,12 @@ def _resolve_parent(conn, engagement_id: str, parent: Any, source: str, created_
     return _upsert(conn, engagement_id, fields, source, created_by)["item_id"]
 
 
-def _item_fields(conn, engagement_id, item, default_host, source, created_by) -> dict:
-    """Turn one input (a string or dict) into normalized column values."""
+def _store_item(conn, engagement_id, item, default_host, source, created_by) -> dict:
+    """Validate, normalize and store one input (a string or dict) with its ancestors.
+
+    A string is an endpoint. Asset kinds create their missing ancestors; an
+    endpoint with a host also creates its app (and that app's ancestors).
+    """
     if isinstance(item, str):
         item = {"url": item}
     if not isinstance(item, dict):
@@ -227,6 +505,17 @@ def _item_fields(conn, engagement_id, item, default_host, source, created_by) ->
     kind = item.get("kind") or "endpoint"
     if kind not in KINDS:
         raise ValueError(f"kind must be one of: {', '.join(sorted(KINDS))}")
+    if kind in ASSET_KINDS:
+        return _store_asset_item(conn, engagement_id, item, kind, source, created_by)
+    fields = _item_fields(conn, engagement_id, item, kind, default_host, source, created_by)
+    stored = _upsert(conn, engagement_id, fields, source, created_by)
+    if kind == "endpoint" and fields.get("host"):
+        _app_chain(conn, engagement_id, fields["host"], source, created_by)
+    return stored
+
+
+def _item_fields(conn, engagement_id, item, kind, default_host, source, created_by) -> dict:
+    """Column values for a functionality or endpoint input (a dict)."""
 
     fields: dict[str, Any] = {
         "kind": kind,
@@ -282,8 +571,7 @@ def upsert_surface_items(
         if not _engagement_exists(conn, engagement_id):
             raise ValueError(f"Unknown engagement_id: {engagement_id}")
         for item in items:
-            fields = _item_fields(conn, engagement_id, item, default_host, source, created_by)
-            stored = _upsert(conn, engagement_id, fields, source, created_by)
+            stored = _store_item(conn, engagement_id, item, default_host, source, created_by)
             if rel and execution_id:
                 _link(conn, stored["item_id"], rel, execution_id=execution_id)
             out.append(stored)
@@ -299,7 +587,8 @@ def resolve_surface_refs(
 ) -> list[dict]:
     """Resolve ``surface_refs`` to items.
 
-    ``EP-n`` / ``FN-n`` must already exist (a typo is an error, not a new item).
+    Refs (``EP-n``, ``FN-n``, ``HOST-n``, ``SVC-n``, ...) must already exist (a
+    typo is an error, not a new item).
     Anything else is read as an endpoint (``"GET /api/x"``) and created if new.
     """
     out = []
@@ -313,8 +602,7 @@ def resolve_surface_refs(
                 if not item:
                     raise ValueError(f"Unknown surface ref: {ref}")
             else:
-                fields = _item_fields(conn, engagement_id, ref, default_host, "llm", created_by)
-                item = _upsert(conn, engagement_id, fields, "llm", created_by)
+                item = _store_item(conn, engagement_id, ref, default_host, "llm", created_by)
             out.append(item)
     return out
 
@@ -342,18 +630,34 @@ def _parse_envelope(raw) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def envelope_endpoints(envelope) -> list:
-    """``findings.endpoints`` from an envelope (top-level ``endpoints`` also accepted)."""
+def _envelope_list(envelope, key: str) -> list:
     envelope = _parse_envelope(envelope)
     findings = envelope.get("findings")
-    endpoints = findings.get("endpoints") if isinstance(findings, dict) else None
-    if endpoints is None:
-        endpoints = envelope.get("endpoints")
-    return endpoints if isinstance(endpoints, list) else []
+    values = findings.get(key) if isinstance(findings, dict) else None
+    if values is None:
+        values = envelope.get(key)
+    return values if isinstance(values, list) else []
+
+
+def envelope_endpoints(envelope) -> list:
+    """``findings.endpoints`` from an envelope (top-level ``endpoints`` also accepted)."""
+    return _envelope_list(envelope, "endpoints")
+
+
+def envelope_assets(envelope) -> list:
+    """``findings.assets`` from an envelope; bare strings are classified by shape."""
+    out = []
+    for entry in _envelope_list(envelope, "assets"):
+        if isinstance(entry, str):
+            entry = classify_asset(entry)
+        elif isinstance(entry, dict) and not entry.get("kind"):
+            continue
+        out.append(entry)
+    return out
 
 
 def ingest_execution_endpoints(execution_id: str) -> int:
-    """Record the endpoints an execution's envelope reports as ``discovered``.
+    """Record the endpoints and assets an execution's envelope reports as ``discovered``.
 
     A no-op for executions not tagged to an engagement. Malformed entries are
     skipped rather than failing the whole batch. Returns the number ingested.
@@ -361,22 +665,22 @@ def ingest_execution_endpoints(execution_id: str) -> int:
     execution = get_execution_by_id(execution_id)
     if not execution or not execution.get("engagement_id"):
         return 0
-    endpoints = envelope_endpoints(execution.get("result"))[:MAX_INGEST]
-    if not endpoints:
+    entries = envelope_assets(execution.get("result")) + envelope_endpoints(execution.get("result"))
+    entries = entries[:MAX_INGEST]
+    if not entries:
         return 0
     envelope = _parse_envelope(execution.get("result"))
     source = "sandbox" if envelope.get("skill") in ("python_sandbox", None) else "skill"
     default_host = _host_from_target(execution.get("target"))
     count = 0
     with _connect() as conn:
-        for entry in endpoints:
+        for entry in entries:
             try:
-                fields = _item_fields(
+                stored = _store_item(
                     conn, execution["engagement_id"], entry, default_host, source, "ingest"
                 )
-            except ValueError:
+            except (ValueError, TypeError):
                 continue
-            stored = _upsert(conn, execution["engagement_id"], fields, source, "ingest")
             _link(conn, stored["item_id"], "discovered", execution_id=execution_id)
             count += 1
     return count
@@ -417,8 +721,7 @@ def list_surface(engagement_id: str) -> list[dict]:
         items = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM surface_items WHERE engagement_id = ? "
-                "ORDER BY kind DESC, CAST(SUBSTR(ref, 4) AS INTEGER)",
+                f"SELECT * FROM surface_items WHERE engagement_id = ? ORDER BY {_ref_number_sql()}",
                 (engagement_id,),
             ).fetchall()
         ]
@@ -437,10 +740,13 @@ def list_surface(engagement_id: str) -> list[dict]:
     for row in rows:
         links.setdefault(row["item_id"], []).append(dict(row))
 
-    children: dict[str, int] = {}
+    items.sort(key=lambda i: KIND_ORDER.index(i["kind"]) if i["kind"] in KIND_ORDER else 99)
+    by_id = {i["item_id"]: i for i in items}
+    endpoint_children: dict[str, int] = {}
     for item in items:
-        if item["parent_id"]:
-            children[item["parent_id"]] = children.get(item["parent_id"], 0) + 1
+        item["attrs"] = _load_attrs(item.get("attrs"))
+        if item["kind"] == "endpoint" and item["parent_id"]:
+            endpoint_children[item["parent_id"]] = endpoint_children.get(item["parent_id"], 0) + 1
     for item in items:
         item_links = links.get(item["item_id"], [])
         item["links"] = item_links
@@ -450,8 +756,62 @@ def list_surface(engagement_id: str) -> list[dict]:
             if link.get("execution_id") and link.get("phase"):
                 phases.setdefault(link["phase"], set()).add(link["execution_id"])
         item["phase_counts"] = {p: len(ids) for p, ids in phases.items()}
-        item["endpoint_count"] = children.get(item["item_id"], 0)
+        item["endpoint_count"] = endpoint_children.get(item["item_id"], 0)
+    _roll_up_assets(items, by_id)
     return items
+
+
+def _asset_children(items: list[dict], by_id: dict) -> dict[str, list[dict]]:
+    """Asset-tree children: assets by ``parent_id``, endpoints by their app's host."""
+    apps = {i["host"]: i["item_id"] for i in items if i["kind"] == "app"}
+    children: dict[str, list[dict]] = {}
+    for item in items:
+        if item["kind"] in ASSET_KINDS:
+            parent = by_id.get(item["parent_id"])
+            if parent and parent["kind"] in ASSET_KINDS:
+                children.setdefault(parent["item_id"], []).append(item)
+        elif item["kind"] == "endpoint" and item["host"] in apps:
+            item["app_id"] = apps[item["host"]]
+            children.setdefault(apps[item["host"]], []).append(item)
+    return children
+
+
+def _roll_up_assets(items: list[dict], by_id: dict) -> None:
+    """Give each asset a rolled-up ``status`` and ``coverage = {total, covered}`` of leaves."""
+    children = _asset_children(items, by_id)
+    done: dict[str, tuple[int, int]] = {}
+
+    def visit(item, seen=()):
+        item_id = item["item_id"]
+        if item_id in done:
+            return done[item_id]
+        kids = [k for k in children.get(item_id, []) if k["item_id"] not in seen]
+        own = item["status"]
+        if not kids:
+            result = (1, 1 if own in ("tested", "vulnerable") else 0)
+        else:
+            total = covered = 0
+            statuses = set()
+            for kid in kids:
+                t, c = visit(kid, (*seen, item_id))
+                total, covered = total + t, covered + c
+                statuses.add(kid["status"])
+            if item["kind"] in ASSET_KINDS:
+                if own == "vulnerable" or "vulnerable" in statuses:
+                    item["status"] = "vulnerable"
+                elif own == "tested" or covered == total:
+                    item["status"] = "tested"
+                elif own == "in_progress" or "in_progress" in statuses:
+                    item["status"] = "in_progress"
+            result = (total, covered)
+        if item["kind"] in ASSET_KINDS:
+            item["coverage"] = {"total": result[0], "covered": result[1]}
+        done[item_id] = result
+        return result
+
+    for item in items:
+        if item["kind"] in ASSET_KINDS:
+            visit(item)
 
 
 def get_surface_item(engagement_id: str, item_id: str) -> dict | None:

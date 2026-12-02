@@ -20,7 +20,7 @@ import re
 from dashboard.api import _parse_request
 from state.reporting import get_engagement, get_threat_model, list_findings, list_threat_models
 from state.storage import load_executions
-from state.surface import list_surface
+from state.surface import ASSET_KINDS, list_surface
 
 _REF_RE = re.compile(r"\b[A-Z]{1,4}-\d+\b")
 _HIGH_PRIORITIES = {"high", "critical"}
@@ -100,6 +100,9 @@ def _surface_id(item):
 def _surface_node(item):
     if item["kind"] == "functionality":
         label = f"{item['ref']} {_short(item['name'], 50)}"
+    elif item["kind"] in ASSET_KINDS:
+        name = f" ({item['name']})" if item["kind"] == "service" and item["name"] else ""
+        label = f"{item['ref']} {_short(item['host'], 50)}{name}"
     else:
         label = f"{item['ref']} {_short(item['key'], 60)}"
     return {
@@ -112,6 +115,9 @@ def _surface_node(item):
         "status": item["status"],
         "attack_surface_ref": item.get("attack_surface_ref"),
         "description": item.get("description"),
+        "attrs": item.get("attrs") or None,
+        "coverage": item.get("coverage"),
+        "asset": item["kind"] in ASSET_KINDS,
         "flags": (
             ["untested"] if item["kind"] == "endpoint" and item["status"] == "discovered" else []
         ),
@@ -123,6 +129,10 @@ def _surface_edges(item, add_edge, ensure_execution):
     node_id = _surface_id(item)
     if item.get("parent_id"):
         add_edge(f"surface:{item['parent_id']}", node_id, "contains")
+    if item.get("app_id"):
+        add_edge(f"surface:{item['app_id']}", node_id, "contains")
+    for ip_id in item.get("ip_ids", []):
+        add_edge(node_id, f"surface:{ip_id}", "resolves_to")
     for link in item["links"]:
         if link["rel"] == "affects" and link.get("finding_id"):
             add_edge(node_id, f"finding:{link['finding_id']}", "affects")
@@ -134,6 +144,16 @@ def _surface_edges(item, add_edge, ensure_execution):
             add_edge(exec_node, node_id, "discovers")
         elif link["rel"] == "tested":
             add_edge(node_id, exec_node, "tested_by")
+
+
+def _with_ip_ids(items):
+    """Give each host ``ip_ids``: the IP items its resolved addresses (attrs.ips) match."""
+    ips = {i["host"]: i["item_id"] for i in items if i["kind"] == "ip"}
+    for item in items:
+        if item["kind"] == "host":
+            addrs = (item.get("attrs") or {}).get("ips") or []
+            item["ip_ids"] = [ips[a] for a in addrs if a in ips]
+    return items
 
 
 def get_engagement_graph(engagement_id, include_surface=False):
@@ -238,9 +258,10 @@ def get_engagement_graph(engagement_id, include_surface=False):
 
     # Surface items (opt-in: they swamp a large engagement's graph).
     if include_surface:
-        for item in list_surface(engagement_id):
+        surface = _with_ip_ids(list_surface(engagement_id))
+        for item in surface:
             nodes[_surface_id(item)] = _surface_node(item)
-        for item in list_surface(engagement_id):
+        for item in surface:
             _surface_edges(item, add_edge, ensure_execution)
 
     # Gap flags: anything the report or threat model claims without a linked source.
@@ -280,22 +301,28 @@ def get_engagement_graph(engagement_id, include_surface=False):
 def get_surface_lineage_graph(engagement_id, item_id):
     """Lineage for one surface item, or None if unknown.
 
-    The item (plus its functionality parent, or its endpoints if it is a
-    functionality) → the executions that discovered and tested it (with
+    The item (plus its parent and direct children: a functionality's endpoints,
+    an endpoint's functionality and app, an asset's tree neighbours) → the executions that discovered and tested it (with
     ``depends_on`` between them) → the findings it affects and the executions
     backing those → attack paths proven by those findings or abusing the item's
     ``attack_surface_ref``.
     """
-    items = {i["item_id"]: i for i in list_surface(engagement_id)}
+    items = {i["item_id"]: i for i in _with_ip_ids(list_surface(engagement_id))}
     focus = items.get(item_id)
     if not focus:
         return None
 
+    # The focus, its parent(s) and its direct children: functionality ↔
+    # endpoints, and one level up/down the asset tree (an endpoint's app too).
     scope = [focus]
-    if focus["kind"] == "functionality":
-        scope += [i for i in items.values() if i.get("parent_id") == item_id]
-    elif focus.get("parent_id") in items:
-        scope.append(items[focus["parent_id"]])
+    for parent_id in (focus.get("parent_id"), focus.get("app_id")):
+        if parent_id in items:
+            scope.append(items[parent_id])
+    scope += [i for i in items.values() if item_id in (i.get("parent_id"), i.get("app_id"))]
+    if focus["kind"] == "host":
+        scope += [items[i] for i in focus.get("ip_ids", [])]
+    elif focus["kind"] == "ip":
+        scope += [i for i in items.values() if item_id in i.get("ip_ids", [])]
 
     nodes: dict[str, dict] = {}
     edges: dict[tuple, dict] = {}

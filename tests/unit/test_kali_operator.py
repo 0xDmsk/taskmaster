@@ -100,9 +100,24 @@ class TestPythonSandbox:
             {"method": "POST", "path": "/api/b"},
         ]
 
+    def test_emit_assets(self):
+        command = (
+            "emit_assets('api.example.com')\n"
+            "emit_assets([{'kind': 'service', 'host': 'api.example.com', 'port': 22}, None])\n"
+        )
+        result = _execute_python_sandbox({"command": command, "target": "myhost"})
+        findings = json.loads(result["result"])["findings"]
+        assert findings["assets"] == [
+            "api.example.com",
+            {"kind": "service", "host": "api.example.com", "port": 22},
+        ]
+        assert "endpoints" not in findings
+
     def test_no_endpoints_key_without_emit(self):
         result = _execute_python_sandbox({"command": "print('ok')", "target": "myhost"})
-        assert "endpoints" not in json.loads(result["result"])["findings"]
+        findings = json.loads(result["result"])["findings"]
+        assert "endpoints" not in findings
+        assert "assets" not in findings
 
     def test_envelope_structure(self):
         payload = {"command": "print('ok')", "target": "myhost"}

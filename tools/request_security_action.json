@@ -92,7 +92,7 @@
         "items": {
           "type": "string"
         },
-        "description": "Optional surface items this action tests: EP-n / FN-n refs from list_surface_items, or endpoint strings like 'GET /api/v1/users/search' (created if new; a full URL or a path resolved against the target host). Each is linked to this execution as 'tested', so the engagement's coverage matrix shows it in progress and then tested. Requires engagement_id. An unknown EP-n/FN-n ref rejects the request."
+        "description": "Optional surface items this action tests: EP-n / FN-n / asset (HOST-n, SVC-n, APP-n, ...) refs from list_surface_items, or endpoint strings like 'GET /api/v1/users/search' (created if new; a full URL or a path resolved against the target host). Each is linked to this execution as 'tested', so the engagement's coverage matrix shows it in progress and then tested. Requires engagement_id. An unknown EP-n/FN-n ref rejects the request."
       }
     }
   }

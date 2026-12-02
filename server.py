@@ -221,7 +221,7 @@ TOOLS = {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Surface items every shard tests (EP-n / FN-n or 'GET /path'); a "
+                        "Surface items every shard tests (EP-n / FN-n / SVC-n ... or 'GET /path'); a "
                         "shard may set its own. Requires engagement_id."
                     ),
                 },
@@ -842,7 +842,7 @@ TOOLS = {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Surface items this finding affects: EP-n / FN-n refs or endpoint "
+                        "Surface items this finding affects: EP-n / FN-n / HOST-n ... refs or endpoint "
                         "strings like 'GET /api/x'. Marks them vulnerable in the coverage "
                         "matrix. Requires engagement_id."
                     ),
@@ -1017,13 +1017,18 @@ TOOLS = {
     },
     "upsert_surface_items": {
         "description": (
-            "Add functionalities and endpoints to an engagement's surface inventory from "
-            "knowledge that isn't an execution: a scoping document, an OpenAPI spec, a "
-            "Burp sitemap, manual recon. Idempotent: an endpoint is identified by its "
-            "normalized method+host+path (query dropped, id-like segments become {id}), "
-            "so re-adding merges and only fills blank fields. Endpoints found BY an "
-            "execution don't need this — emit them in the envelope (findings.endpoints; "
-            "emit_endpoints() in python actions) and they're ingested on completion."
+            "Add functionalities, endpoints and network assets (domain / host / ip / "
+            "service / app) to an engagement's surface inventory from knowledge that "
+            "isn't an execution: a scoping document, an OpenAPI spec, a Burp sitemap, "
+            "manual recon. Idempotent: an endpoint is identified by its normalized "
+            "method+host+path (query dropped, id-like segments become {id}), an asset by "
+            "its name (service: host:port/proto), so re-adding merges and only fills "
+            "blank fields. Assets form a tree (domain → host → service → app → endpoint; "
+            "an ip roots its own services) and missing ancestors are created for you, so "
+            "adding an endpoint also maps its app, host and domain. Items found BY an "
+            "execution don't need this — emit them in the envelope (findings.endpoints / "
+            "findings.assets; emit_endpoints() / emit_assets() in python actions) and "
+            "they're ingested on completion."
         ),
         "handler": handle_upsert_surface_items,
         "inputSchema": {
@@ -1035,7 +1040,10 @@ TOOLS = {
                     "type": "array",
                     "description": (
                         "Each item is an endpoint string ('POST https://h/api/x', '/path') "
-                        "or an object."
+                        "or an object. Assets: {kind: 'host', name, ips?}, {kind: 'ip', "
+                        "name}, {kind: 'service', host, port, proto?, service?, product?, "
+                        "version?}, {kind: 'app', url, title?, status_code?, technologies?}, "
+                        "{kind: 'domain', name}."
                     ),
                     "items": {
                         "anyOf": [
@@ -1045,12 +1053,41 @@ TOOLS = {
                                 "properties": {
                                     "kind": {
                                         "type": "string",
-                                        "enum": ["endpoint", "functionality"],
+                                        "enum": [
+                                            "endpoint",
+                                            "functionality",
+                                            "domain",
+                                            "host",
+                                            "ip",
+                                            "service",
+                                            "app",
+                                        ],
                                         "default": "endpoint",
                                     },
                                     "name": {
                                         "type": "string",
-                                        "description": "Required for a functionality.",
+                                        "description": (
+                                            "Required for a functionality; the hostname / "
+                                            "address / domain for host, ip and domain."
+                                        ),
+                                    },
+                                    "port": {"type": "integer", "description": "Service port."},
+                                    "proto": {"type": "string", "default": "tcp"},
+                                    "service": {
+                                        "type": "string",
+                                        "description": "Service name (ssh, https).",
+                                    },
+                                    "ips": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "description": "A host's resolved addresses.",
+                                    },
+                                    "attrs": {
+                                        "type": "object",
+                                        "description": (
+                                            "Enrichment kept on an asset (product, "
+                                            "version, title, technologies, ...)."
+                                        ),
                                     },
                                     "method": {"type": "string"},
                                     "url": {
@@ -1091,7 +1128,9 @@ TOOLS = {
         "description": (
             "List an engagement's surface inventory with derived coverage status per "
             "item (discovered / in_progress / tested / vulnerable), linked-execution "
-            "counts per phase, and linked findings. Use the EP-n / FN-n refs in "
+            "counts per phase, and linked findings. Assets (domain / host / ip / service / "
+            "app) also carry their tree parent, enrichment attrs, and coverage rolled up "
+            "over the leaves beneath them. Use the refs (EP-n, FN-n, HOST-n, SVC-n, ...) in "
             "surface_refs on request_security_action and on report findings."
         ),
         "handler": handle_list_surface_items,
@@ -1104,7 +1143,10 @@ TOOLS = {
                     "type": "string",
                     "enum": ["discovered", "in_progress", "tested", "vulnerable"],
                 },
-                "kind": {"type": "string", "enum": ["endpoint", "functionality"]},
+                "kind": {
+                    "type": "string",
+                    "enum": ["endpoint", "functionality", "domain", "host", "ip", "service", "app"],
+                },
             },
         },
     },

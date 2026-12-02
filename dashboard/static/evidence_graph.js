@@ -18,7 +18,7 @@
     var REL = {runs: '#484f58', depends_on: '#8b949e', evidences: '#3fb950',
                proves: '#f85149', impacts: '#d2a8ff', discovers: '#39c5cf',
                tested_by: '#a371f7', affects: '#f85149', contains: '#484f58',
-               abused_in: '#d29922'};
+               abused_in: '#d29922', resolves_to: '#484f58'};
     var FLAG_TEXT = {
         no_execution: 'No execution linked as evidence (source_execution_id / evidence).',
         unevidenced: 'High/Critical attack path with no linked execution or finding.',
@@ -34,6 +34,7 @@
         if (n.kind === 'asset') return '#39c5cf';
         if (n.kind === 'goal') return '#3fb950';
         if (n.kind === 'endpoint' || n.kind === 'functionality') return '#a371f7';
+        if (n.asset) return '#58a6ff';
         return '#8b949e';
     }
 
@@ -50,6 +51,7 @@
         {selector: 'node[kind = "attack_path"]', style: {'shape': 'cut-rectangle'}},
         {selector: 'node[kind = "endpoint"]', style: {'shape': 'tag', 'font-family': 'monospace'}},
         {selector: 'node[kind = "functionality"]', style: {'shape': 'barrel', 'font-weight': 600}},
+        {selector: 'node[?asset]', style: {'shape': 'hexagon', 'font-family': 'monospace', 'width': 170}},
         {selector: 'node[?focus]', style: {'border-width': 5, 'background-color': '#2a1f3d'}},
         {selector: '.gap', style: {
             'background-color': '#3d1d1f', 'border-style': 'dashed',
@@ -134,6 +136,14 @@
                 row(dl, 'Ref', d.ref); row(dl, 'Coverage', d.status);
                 row(dl, 'Identity', d.key); row(dl, 'Attack surface', d.attack_surface_ref);
                 row(dl, 'Description', d.description);
+            } else if (d.asset) {
+                row(dl, 'Ref', d.ref); row(dl, 'Coverage', d.status);
+                if (d.coverage) row(dl, 'Leaves tested', d.coverage.covered + ' / ' + d.coverage.total);
+                Object.keys(d.attrs || {}).forEach(function(k) {
+                    var v = d.attrs[k];
+                    row(dl, k.replace('_', ' '), Array.isArray(v) ? v.join(', ') : String(v));
+                });
+                row(dl, 'Attack surface', d.attack_surface_ref); row(dl, 'Description', d.description);
             }
             drawer.appendChild(dl);
             (d.flags || []).forEach(function(f) {
@@ -148,7 +158,7 @@
                 link(actions, '/reporting/findings/' + d.finding_id + '/edit', 'Edit');
             }
             if (d.kind === 'target') link(actions, '/targets#target:' + d.label, 'Open target');
-            if ((d.kind === 'endpoint' || d.kind === 'functionality') && d.item_id) {
+            if ((d.kind === 'endpoint' || d.kind === 'functionality' || d.asset) && d.item_id) {
                 link(actions, '/reporting/engagements/' + engagementId + '/surface#surface:' + d.item_id, 'Show in matrix');
             }
             drawer.appendChild(actions);

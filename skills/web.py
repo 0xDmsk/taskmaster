@@ -6,7 +6,7 @@ import re
 import string
 import subprocess
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from skills.base import BaseSkill
 
@@ -103,10 +103,32 @@ class HttpxDetect(BaseSkill):
                         "server": entry.get("webserver", ""),
                         "technologies": entry.get("tech", []),
                         "endpoints": [entry["url"]] if entry.get("url") else [],
+                        "assets": self._assets(entry),
                     }
             except (json.JSONDecodeError, OSError):
                 self._errors.append(f"Failed to parse {self._output_file}")
         return {}
+
+    @staticmethod
+    def _assets(entry: dict) -> list[dict]:
+        """The probed app (with what httpx learned) and its host's resolved addresses."""
+        url = entry.get("url")
+        if not url:
+            return []
+        assets = [
+            {
+                "kind": "app",
+                "url": url,
+                "title": entry.get("title", ""),
+                "status_code": entry.get("status_code"),
+                "server": entry.get("webserver", ""),
+                "technologies": entry.get("tech", []),
+            }
+        ]
+        hostname = urlsplit(url).hostname
+        if hostname and entry.get("a"):
+            assets.append({"kind": "host", "name": hostname, "ips": entry["a"]})
+        return assets
 
 
 class NucleiScan(BaseSkill):

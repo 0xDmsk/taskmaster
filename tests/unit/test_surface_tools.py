@@ -59,7 +59,11 @@ def _run(execution_id, envelope):
 
 
 def _status(eid):
-    return {i["key"]: i["status"] for i in list_surface(eid)}
+    return {
+        i["key"]: i["status"]
+        for i in list_surface(eid)
+        if i["kind"] in ("functionality", "endpoint")
+    }
 
 
 def test_published_schema_declares_surface_refs():

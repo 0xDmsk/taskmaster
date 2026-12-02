@@ -112,6 +112,40 @@ class TestNmapScan:
         assert hosts[0]["ports"][0]["id"] == 80
         assert hosts[0]["ports"][0]["service"] == "http"
         assert hosts[0]["ports"][0]["product"] == "Apache"
+        assert hosts[0]["hostname"] == ""
+
+    def test_assets_from_hosts(self):
+        hosts = [
+            {
+                "ip": "10.0.0.1",
+                "hostname": "api.example.com",
+                "ports": [
+                    {
+                        "id": 22,
+                        "protocol": "tcp",
+                        "state": "open",
+                        "service": "ssh",
+                        "product": "OpenSSH",
+                        "version": "8.9",
+                    },
+                    {"id": 25, "protocol": "tcp", "state": "filtered", "service": "smtp"},
+                ],
+            },
+            {"ip": "10.0.0.2", "hostname": "", "ports": []},
+        ]
+        assert NmapScan._assets(hosts) == [
+            {"kind": "host", "name": "api.example.com", "ips": ["10.0.0.1"]},
+            {
+                "kind": "service",
+                "host": "api.example.com",
+                "port": 22,
+                "proto": "tcp",
+                "service": "ssh",
+                "product": "OpenSSH",
+                "version": "8.9",
+            },
+            {"kind": "ip", "name": "10.0.0.2"},
+        ]
 
 
 # --- Web Skills ---
@@ -198,6 +232,20 @@ class TestHttpxDetect:
         assert result["url"] == "http://example.com"
         assert result["server"] == "nginx"
         assert "jQuery" in result["technologies"]
+        assert result["assets"] == [
+            {
+                "kind": "app",
+                "url": "http://example.com",
+                "title": "Example",
+                "status_code": 200,
+                "server": "nginx",
+                "technologies": ["jQuery", "Bootstrap"],
+            }
+        ]
+
+    def test_assets_include_resolved_addresses(self):
+        assets = HttpxDetect._assets({"url": "https://a.example.com:8443", "a": ["10.0.0.9"]})
+        assert assets[1] == {"kind": "host", "name": "a.example.com", "ips": ["10.0.0.9"]}
 
 
 class MissingToolSkill(BaseSkill):
@@ -245,6 +293,8 @@ class TestGobusterDns:
         result = skill.parse_output(stdout, "", 0)
         assert result["subdomains_found"] == 2
         assert "api.example.com" in result["subdomains"]
+        assert {"kind": "host", "name": "api.example.com"} in result["assets"]
+        assert "endpoints" not in result
 
 
 class TestSubfinderEnum:

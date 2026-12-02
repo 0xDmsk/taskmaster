@@ -28,8 +28,13 @@ def eid():
     return create_engagement("ExampleCo Web Assessment")["engagement_id"]
 
 
-def _by_key(items):
-    return {i["key"]: i for i in items}
+def _by_key(items, kinds=("functionality", "endpoint")):
+    """Items by key, limited to the app layer unless ``kinds`` says otherwise."""
+    return {i["key"]: i for i in items if not kinds or i["kind"] in kinds}
+
+
+def _endpoint(eid):
+    return next(i for i in list_surface(eid) if i["kind"] == "endpoint")
 
 
 @pytest.mark.parametrize(
@@ -109,12 +114,12 @@ def test_resolve_refs_creates_strings_but_not_unknown_refs(eid):
 
 def test_derived_status_progression(eid):
     (ep,) = upsert_surface_items(eid, ["GET https://app.example.com/a"])
-    assert list_surface(eid)[0]["status"] == "discovered"
+    assert _endpoint(eid)["status"] == "discovered"
 
     create_execution("exec-1", "app.example.com", "enumeration", {}, engagement_id=eid)
     link_surface([ep["item_id"]], "tested", execution_id="exec-1")
     link_surface([ep["item_id"]], "tested", execution_id="exec-1")  # deduped
-    item = list_surface(eid)[0]
+    item = _endpoint(eid)
     assert item["status"] == "in_progress"
     assert len(item["links"]) == 1
     assert item["phase_counts"] == {"enumeration": 1}
@@ -122,15 +127,15 @@ def test_derived_status_progression(eid):
     transition_execution("exec-1", "CLAIMED", executor_id="w")
     transition_execution("exec-1", "RUNNING", executor_id="w")
     transition_execution("exec-1", "COMPLETED", executor_id="w", result="{}")
-    assert list_surface(eid)[0]["status"] == "tested"
+    assert _endpoint(eid)["status"] == "tested"
 
     fp = create_finding(engagement_id=eid, title="Noise", status="false_positive")
     link_surface([ep["item_id"]], "affects", finding_id=fp["finding_id"])
-    assert list_surface(eid)[0]["status"] == "tested"
+    assert _endpoint(eid)["status"] == "tested"
 
     real = create_finding(engagement_id=eid, title="IDOR", severity="High")
     link_surface([ep["item_id"]], "affects", finding_id=real["finding_id"])
-    assert list_surface(eid)[0]["status"] == "vulnerable"
+    assert _endpoint(eid)["status"] == "vulnerable"
 
 
 def test_ingest_execution_endpoints(eid):

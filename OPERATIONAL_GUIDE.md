@@ -219,9 +219,13 @@ Promote `draft → in_review → final`; `export_threat_model_markdown` as
 
 ## Surface inventory (coverage tracking)
 
-Per-engagement map of functionalities (`FN-n`) and endpoints (`EP-n`), linked to the
-executions that **discovered** and **tested** them and the findings that **affect**
-them. Coverage status (`discovered` → `in_progress` → `tested` → `vulnerable`) is derived
+Per-engagement map of functionalities (`FN-n`), endpoints (`EP-n`) and the network
+assets above them, linked to the executions that **discovered** and **tested** them and
+the findings that **affect** them. Assets form a tree — domain (`DOM-n`) → host
+(`HOST-n`) → service (`SVC-n`, `host:port/proto`) → app (`APP-n`, one web origin) →
+endpoint; an IP (`IP-n`) roots its own services, and a host's resolved addresses are kept
+on it. Missing ancestors are created automatically, so mapping an endpoint also maps its
+app, host and domain. Coverage status (`discovered` → `in_progress` → `tested` → `vulnerable`) is derived
 from those links — never set by hand — and shows in the dashboard's **Surface Coverage**
 matrix (per-endpoint lineage graph on click). It only works if you feed it as you go:
 
@@ -229,11 +233,16 @@ matrix (per-endpoint lineage graph on click). It only works if you feed it as yo
   `emit_endpoints()` helper: `emit_endpoints(["GET /api/users/42", {"method": "POST",
   "url": "https://app.example.com/api/login", "parent": "Authentication"}])`. Raw
   playwright scripts put a list at `findings.endpoints`; built-in skills (`web.FfufFuzz`,
-  `web.HttpxDetect`, `subdomain.*`, `mobile.SecretScan`) already do. Taskmaster ingests it on
-  completion for executions with an `engagement_id`.
+  `web.HttpxDetect`, `subdomain.*`, `mobile.SecretScan`) already do. Assets go the same
+  way: `emit_assets(["api.example.com", "10.0.0.5", "api.example.com:22",
+  {"kind": "service", "host": "api.example.com", "port": 5432, "service": "postgresql"}])`
+  in python actions, `findings.assets` elsewhere; `network.NmapScan`, `web.HttpxDetect`
+  and `subdomain.*` emit them. Taskmaster ingests both on completion for executions with
+  an `engagement_id`.
 - **Testing — `surface_refs` on `request_security_action`** (and `request_batch`): the
-  `EP-n`/`FN-n` refs from `list_surface_items`, or endpoint strings (`"GET /api/x"`, created
-  if new). An unknown `EP-n` rejects the queue call.
+  refs from `list_surface_items` (`EP-n`, `FN-n`, or an asset such as `SVC-n` when you test
+  a non-web service), or endpoint strings (`"GET /api/x"`, created if new). An unknown ref
+  rejects the queue call.
 - **Findings — `surface_refs` on `create_reporting_finding` / `update_reporting_finding`**
   marks the endpoint vulnerable (update adds links; it never removes them).
 - **Knowledge that isn't an execution** (scoping docs, OpenAPI specs, Burp sitemaps):
@@ -242,9 +251,13 @@ matrix (per-endpoint lineage graph on click). It only works if you feed it as yo
 
 Identity is normalized — method + host + path, query dropped, id-like segments become
 `{id}` — so `/users/42` and `/users/97` are one endpoint and re-discovery is idempotent.
-Path-only endpoints resolve against the execution's target host. `suggest_next_action`
-reports endpoints never tested, functionalities with no endpoints, and enumeration /
-exploitation work not linked to any surface item.
+Path-only endpoints resolve against the execution's target host. Asset coverage rolls up
+the tree: an asset is `vulnerable` if anything beneath it is, `tested` if it or every leaf
+beneath it was, and reports `coverage = {total, covered}` over its leaves.
+`suggest_next_action` reports endpoints never tested, functionalities with no endpoints,
+hosts with nothing mapped under them (probe / port-scan them), apps with no endpoints
+(crawl them), non-web services never tested, and enumeration / exploitation work not
+linked to any surface item.
 
 ## MCP tool map
 

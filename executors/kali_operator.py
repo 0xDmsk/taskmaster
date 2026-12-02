@@ -209,21 +209,35 @@ def _execute_python_sandbox(payload):
     # the server ingests findings.endpoints into the engagement's surface
     # inventory on completion. Accepts one item or a list: "GET /api/x",
     # "https://host/path", or {"method", "url"|"path", "host", "parent", ...}.
+    # emit_assets() does the same for the asset tree: hosts, IPs, services and
+    # apps ("api.example.com", "10.0.0.5", "host:22", "https://host:8443", or
+    # {"kind": "host"|"ip"|"service"|"app"|"domain", ...}).
     endpoints = []
+    assets = []
 
-    def emit_endpoints(items):
-        if isinstance(items, (str, dict)):
-            items = [items]
-        for item in items or []:
-            if isinstance(item, (str, dict)):
-                endpoints.append(item)
+    def _collector(sink):
+        def emit(items):
+            if isinstance(items, (str, dict)):
+                items = [items]
+            for item in items or []:
+                if isinstance(item, (str, dict)):
+                    sink.append(item)
+
+        return emit
+
+    emit_endpoints = _collector(endpoints)
+    emit_assets = _collector(assets)
 
     try:
         f_stdout = io.StringIO()
         f_stderr = io.StringIO()
 
         with redirect_stdout(f_stdout), redirect_stderr(f_stderr):
-            exec_globals = {"__builtins__": __builtins__, "emit_endpoints": emit_endpoints}
+            exec_globals = {
+                "__builtins__": __builtins__,
+                "emit_endpoints": emit_endpoints,
+                "emit_assets": emit_assets,
+            }
             exec(command, exec_globals)
 
         output = f_stdout.getvalue()
@@ -232,6 +246,8 @@ def _execute_python_sandbox(payload):
         findings = {"stdout": output}
         if endpoints:
             findings["endpoints"] = endpoints
+        if assets:
+            findings["assets"] = assets
         envelope = {
             "skill": "python_sandbox",
             "target": target,

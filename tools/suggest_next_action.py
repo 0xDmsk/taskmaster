@@ -61,6 +61,67 @@ def _suggest(suggestions, priority, category, message, **extra):
     suggestions.append(entry)
 
 
+def _suggest_asset_gaps(suggestions, surface):
+    """Asset-tree gaps: hosts never port-scanned, apps never crawled, services never tested."""
+    has_children = {i.get("app_id") for i in surface} | {i.get("parent_id") for i in surface}
+    # A default-port app sits under its host, not under the 80/443 service, so
+    # that service is already covered by the app.
+    web_hosts = {i["host"] for i in surface if i["kind"] == "app"}
+
+    def is_default_web(item):
+        hostport = item["host"].rsplit("/", 1)[0]
+        name, _, port = hostport.rpartition(":")
+        return port in ("80", "443") and name in web_hosts
+
+    def bare(kind):
+        return [
+            i
+            for i in surface
+            if i["kind"] == kind
+            and i["item_id"] not in has_children
+            and i["status"] == "discovered"
+            and not (kind == "service" and is_default_web(i))
+        ]
+
+    gaps = (
+        (
+            "host",
+            "surface_host_unscanned",
+            "low",
+            (
+                "host(s) have no services or apps mapped under them — port-scan / probe them "
+                "(network.NmapScan, web.HttpxDetect) so the asset tree fills in"
+            ),
+        ),
+        (
+            "app",
+            "surface_app_unmapped",
+            "medium",
+            (
+                "app(s) have no endpoints mapped — crawl or fuzz them (web.FfufFuzz, a "
+                "playwright crawl, the JS bundle) before testing"
+            ),
+        ),
+        (
+            "service",
+            "surface_service_untested",
+            "medium",
+            "non-web service(s) have nothing tested against them",
+        ),
+    )
+    for kind, code, priority, text in gaps:
+        items = bare(kind)
+        if items:
+            preview = ", ".join(f"{i['ref']} {i['host']}" for i in items[:5])
+            _suggest(
+                suggestions,
+                priority,
+                code,
+                f"{len(items)} {text}: {preview}.",
+                surface_refs=[i["ref"] for i in items[:20]],
+            )
+
+
 def handle_suggest_next_action(args):
     engagement_id = args.get("engagement_id")
     if engagement_id and not get_engagement(engagement_id):
@@ -307,6 +368,7 @@ def handle_suggest_next_action(args):
                 + ".",
                 surface_refs=[i["ref"] for i in empty[:20]],
             )
+        _suggest_asset_gaps(suggestions, surface)
         if surface:
             linked = {l["execution_id"] for i in surface for l in i["links"] if l["execution_id"]}
             untagged = [
@@ -328,9 +390,13 @@ def handle_suggest_next_action(args):
 
     suggestions.sort(key=lambda s: _PRIORITY_RANK.get(s["priority"], 9))
 
-    headline = suggestions[0]["message"] if suggestions else (
-        "No outstanding actions detected for this scope — the queue is clear, completed work is "
-        "interpreted, and findings look report-ready."
+    headline = (
+        suggestions[0]["message"]
+        if suggestions
+        else (
+            "No outstanding actions detected for this scope — the queue is clear, completed work is "
+            "interpreted, and findings look report-ready."
+        )
     )
 
     return {

@@ -161,3 +161,79 @@ def test_routes_and_template_render(seeded):
     assert "Surface Coverage" in html and "/api/x" not in html
     assert "app.example.com/api/export" in html
     assert 'data-item-id="' + seeded["export"]["item_id"] + '"' in html
+
+
+def _asset(eid, key):
+    from state.surface import list_surface
+
+    return next(i for i in list_surface(eid) if i["key"] == key)
+
+
+def test_asset_tree_rows(seeded):
+    eid = seeded["eid"]
+    upsert_surface_items(
+        eid,
+        [
+            {"kind": "host", "name": "app.example.com", "ips": ["203.0.113.7"]},
+            {
+                "kind": "service",
+                "host": "app.example.com",
+                "port": 22,
+                "service": "ssh",
+                "product": "OpenSSH",
+            },
+        ],
+    )
+    rows = get_engagement_surface(eid)["assets"]
+    assert [(r["kind"], r["host"], r["depth"]) for r in rows] == [
+        ("domain", "example.com", 0),
+        ("host", "app.example.com", 1),
+        ("service", "app.example.com:22/tcp", 2),
+        ("app", "app.example.com", 2),
+        ("ip", "203.0.113.7", 0),
+    ]
+    app = rows[3]
+    assert app["coverage"] == {"total": 3, "covered": 1}
+    assert app["status"] == "vulnerable"
+    assert rows[2]["detail"] == "ssh · OpenSSH"
+    assert rows[1]["detail"] == "203.0.113.7"
+
+    html = render(
+        "engagement_surface.html",
+        page="engagements",
+        stats={},
+        surface=get_engagement_surface(eid),
+        filters={"status": None, "q": None},
+    )
+    assert "Assets" in html and "app.example.com:22/tcp" in html
+
+
+def test_asset_lineage_and_layered_graph(seeded):
+    eid = seeded["eid"]
+    upsert_surface_items(eid, [{"kind": "host", "name": "app.example.com", "ips": ["10.0.0.1"]}])
+    host, app = _asset(eid, "HOST app.example.com"), _asset(eid, "APP app.example.com")
+    ip = _asset(eid, "IP 10.0.0.1")
+    host_id, app_id, ip_id = (f"surface:{i['item_id']}" for i in (host, app, ip))
+
+    lineage = get_surface_lineage_graph(eid, app["item_id"])
+    nodes = {n["id"]: n for n in lineage["nodes"]}
+    rels = {(e["source"], e["target"], e["rel"]) for e in lineage["edges"]}
+    assert nodes[app_id]["asset"] and nodes[app_id]["coverage"] == {"total": 3, "covered": 1}
+    assert (host_id, app_id, "contains") in rels
+    assert (app_id, f"surface:{seeded['orphan']['item_id']}", "contains") in rels
+
+    host_lineage = get_surface_lineage_graph(eid, host["item_id"])
+    assert (host_id, ip_id, "resolves_to") in {
+        (e["source"], e["target"], e["rel"]) for e in host_lineage["edges"]
+    }
+
+    layered = get_engagement_graph(eid, include_surface=True)
+    rels = {(e["source"], e["target"], e["rel"]) for e in layered["edges"]}
+    assert (host_id, ip_id, "resolves_to") in rels
+    assert (app_id, f"surface:{seeded['export']['item_id']}", "contains") in rels
+    # An endpoint keeps its functionality edge alongside its app edge.
+    assert (
+        f"surface:{seeded['fn']['item_id']}",
+        f"surface:{seeded['export']['item_id']}",
+        "contains",
+    ) in rels

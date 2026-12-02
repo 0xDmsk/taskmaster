@@ -409,9 +409,7 @@ def get_overview(engagement_id=None):
     severity_max = max(severity.values()) if severity else 0
 
     findings = list_findings(engagement_id=engagement_id or None, include_evidence=False)
-    latest_findings = sorted(
-        findings, key=lambda f: f.get("created_at") or "", reverse=True
-    )[:6]
+    latest_findings = sorted(findings, key=lambda f: f.get("created_at") or "", reverse=True)[:6]
 
     engagement = get_engagement(engagement_id) if engagement_id else None
 
@@ -627,12 +625,55 @@ def _surface_row(item):
         "attack_surface_ref": item.get("attack_surface_ref"),
         "description": item.get("description"),
         "source": item.get("source"),
-        "discovered_by": len({l["execution_id"] for l in links if l["rel"] == "discovered" and l["execution_id"]}),
+        "discovered_by": len(
+            {l["execution_id"] for l in links if l["rel"] == "discovered" and l["execution_id"]}
+        ),
         "phase_counts": [item["phase_counts"].get(p, 0) for p in SURFACE_PHASES],
         "findings": sorted(
-            findings.values(), key=lambda f: SEVERITY_ORDER.index(f["severity"]) if f["severity"] in SEVERITY_ORDER else 9
+            findings.values(),
+            key=lambda f: (
+                SEVERITY_ORDER.index(f["severity"]) if f["severity"] in SEVERITY_ORDER else 9
+            ),
         ),
     }
+
+
+def _asset_tree_rows(items):
+    """Assets depth-first (domain → host → service → app), each with its depth."""
+    from state.surface import ASSET_KINDS, KIND_ORDER
+
+    assets = [i for i in items if i["kind"] in ASSET_KINDS]
+    ids = {i["item_id"] for i in assets}
+    children = {}
+    for item in assets:
+        parent = item["parent_id"] if item["parent_id"] in ids else None
+        children.setdefault(parent, []).append(item)
+    rows = []
+
+    def walk(parent, depth):
+        siblings = children.get(parent, [])
+        for item in sorted(siblings, key=lambda i: (KIND_ORDER.index(i["kind"]), i["host"])):
+            attrs = item.get("attrs") or {}
+            detail = [item["name"]] if item["name"] else []
+            detail += [str(attrs[k]) for k in ("product", "version", "title") if attrs.get(k)]
+            if attrs.get("status_code"):
+                detail.append(str(attrs["status_code"]))
+            if attrs.get("ips"):
+                detail.append(", ".join(attrs["ips"]))
+            rows.append(
+                {
+                    **_surface_row(item),
+                    "depth": depth,
+                    "detail": " · ".join(detail),
+                    "technologies": attrs.get("technologies") or [],
+                    "coverage": item.get("coverage") or {"total": 0, "covered": 0},
+                }
+            )
+            if len(rows) < 2000:
+                walk(item["item_id"], depth + 1)
+
+    walk(None, 0)
+    return rows
 
 
 def get_engagement_surface(engagement_id, status=None, query=None):
@@ -661,7 +702,9 @@ def get_engagement_surface(engagement_id, status=None, query=None):
 
     groups = []
     for fn in (i for i in items if i["kind"] == "functionality"):
-        rows = [_surface_row(i) for i in endpoints if i["parent_id"] == fn["item_id"] and visible(i)]
+        rows = [
+            _surface_row(i) for i in endpoints if i["parent_id"] == fn["item_id"] and visible(i)
+        ]
         fn_matches = not status and needle and needle in f"{fn['ref']} {fn['name']}".lower()
         if rows or fn_matches or (not status and not needle):
             children = [i for i in endpoints if i["parent_id"] == fn["item_id"]]
@@ -681,6 +724,7 @@ def get_engagement_surface(engagement_id, status=None, query=None):
     return {
         "engagement": engagement,
         "groups": groups,
+        "assets": _asset_tree_rows(items),
         "status_counts": counts,
         "endpoint_total": len(endpoints),
         "phases": SURFACE_PHASES,
