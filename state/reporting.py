@@ -363,6 +363,7 @@ def get_finding(finding_id: str) -> dict | None:
         finding = dict(row)
         finding["references"] = _list_references(conn, finding_id)
         finding["evidence"] = _list_evidence(conn, finding_id)
+        finding["reproduction"] = _reproduction(conn, finding)
         return finding
 
 
@@ -394,6 +395,7 @@ def list_findings(
             finding["evidence"] = (
                 _list_evidence(conn, finding["finding_id"]) if include_evidence else []
             )
+            finding["reproduction"] = _reproduction(conn, finding)
             findings.append(finding)
         return findings
 
@@ -499,6 +501,29 @@ def add_finding_evidence(
         )
 
 
+def _reproduction_markdown(repro: dict | None) -> str:
+    """A reproduction as report markdown."""
+    if not repro or not repro.get("steps"):
+        return ""
+    lines = []
+    if repro.get("entry_point"):
+        lines.append(f"**Entry point:** {repro['entry_point']}")
+    if repro.get("prerequisites"):
+        lines.append(f"**Prerequisites:** {repro['prerequisites']}")
+    for step in repro["steps"]:
+        lines.append(f"{step['step_no']}. **{step['title']}**")
+        request = [f"{step['method']} {step['url']}"]
+        request += [f"{k}: {v}" for k, v in step["request_headers"]]
+        if step.get("request_body"):
+            request += ["", step["request_body"]]
+        lines.append("```http\n" + "\n".join(request) + "\n```")
+        if step.get("expected"):
+            lines.append(f"Expected: {step['expected']}")
+        if step.get("proves"):
+            lines.append(f"Proves: {step['proves']}")
+    return "\n\n".join(lines)
+
+
 def finding_to_report_dict(finding: dict) -> dict:
     """Return the normalized shape expected by FindingDocxReport."""
     refs = []
@@ -519,7 +544,10 @@ def finding_to_report_dict(finding: dict) -> dict:
         "affected": finding.get("affected") or "",
         "description": normalize_report_markdown(finding.get("description") or ""),
         "impact": normalize_report_markdown(finding.get("impact") or ""),
-        "proof_of_concept": normalize_report_markdown(finding.get("proof_of_concept") or ""),
+        # Structured reproduction stands in for a PoC nobody wrote out by hand.
+        "proof_of_concept": normalize_report_markdown(
+            finding.get("proof_of_concept") or _reproduction_markdown(finding.get("reproduction"))
+        ),
         "remediation": normalize_report_markdown(finding.get("remediation") or ""),
         "references": refs,
     }
@@ -844,6 +872,26 @@ def _list_references(conn, finding_id: str) -> list[dict]:
         (finding_id,),
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def _reproduction(conn, finding: dict) -> dict:
+    """A finding's structured reproduction (entry point, prerequisites, ordered steps)."""
+    rows = conn.execute(
+        "SELECT * FROM finding_repro_steps WHERE finding_id = ? ORDER BY step_no",
+        (finding["finding_id"],),
+    ).fetchall()
+    steps = []
+    for row in rows:
+        step = dict(row)
+        step["request_headers"] = json.loads(step["request_headers"] or "[]")
+        step["match"] = json.loads(step["match"]) if step["match"] else None
+        step["is_proof"] = bool(step["is_proof"])
+        steps.append(step)
+    return {
+        "entry_point": finding.get("repro_entry_point") or "",
+        "prerequisites": finding.get("repro_prerequisites") or "",
+        "steps": steps,
+    }
 
 
 def _list_evidence(conn, finding_id: str) -> list[dict]:

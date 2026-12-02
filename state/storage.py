@@ -442,6 +442,38 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_surface_links_unique
 CREATE INDEX IF NOT EXISTS idx_surface_links_execution ON surface_links (execution_id);
 CREATE INDEX IF NOT EXISTS idx_surface_links_finding ON surface_links (finding_id);
 
+-- Structured reproduction and retests for report findings (state/retest.py).
+CREATE TABLE IF NOT EXISTS finding_repro_steps (
+    step_id TEXT PRIMARY KEY,
+    finding_id TEXT NOT NULL,
+    step_no INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    flow_id TEXT,
+    method TEXT NOT NULL,
+    url TEXT NOT NULL,
+    request_headers TEXT NOT NULL DEFAULT '[]',
+    request_body TEXT NOT NULL DEFAULT '',
+    expected TEXT NOT NULL DEFAULT '',
+    proves TEXT NOT NULL DEFAULT '',
+    match TEXT,
+    is_proof INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (finding_id) REFERENCES findings (finding_id) ON DELETE CASCADE,
+    UNIQUE (finding_id, step_no)
+);
+CREATE TABLE IF NOT EXISTS finding_retests (
+    retest_id TEXT PRIMARY KEY,
+    finding_id TEXT NOT NULL,
+    execution_id TEXT,
+    verdict TEXT NOT NULL DEFAULT 'pending',
+    details TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    FOREIGN KEY (finding_id) REFERENCES findings (finding_id) ON DELETE CASCADE,
+    FOREIGN KEY (execution_id) REFERENCES executions (execution_id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_finding_retests_finding ON finding_retests (finding_id);
+
 -- Exploration graph (state/exploration.py): goals / intents / facts / hints per
 -- engagement, and typed links to each other, surface items (anchors),
 -- executions and findings. target_id is a node_id, item_id, execution_id or
@@ -523,6 +555,10 @@ _REQUIRED_COLUMNS = {
         "interpretation": "TEXT",
         "engagement_id": "TEXT",
         "depends_on": "TEXT",
+    },
+    "findings": {
+        "repro_entry_point": "TEXT NOT NULL DEFAULT ''",
+        "repro_prerequisites": "TEXT NOT NULL DEFAULT ''",
     },
     "surface_items": {
         "attrs": "TEXT NOT NULL DEFAULT '{}'",

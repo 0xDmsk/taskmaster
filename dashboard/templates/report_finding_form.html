@@ -94,6 +94,43 @@
 </form>
 
 {% if mode == 'edit' and finding %}
+{% set repro = finding.reproduction %}
+{% if repro and repro.steps or finding.retests %}
+<section class="report-panel reproduction-panel">
+    <h3>Reproduction</h3>
+    {% if repro.entry_point %}<p><strong>Entry point:</strong> <span class="mono">{{ repro.entry_point }}</span></p>{% endif %}
+    {% if repro.prerequisites %}<p><strong>Prerequisites:</strong> {{ repro.prerequisites }}</p>{% endif %}
+    <ol class="repro-steps">
+        {% for step in repro.steps %}
+        <li>
+            <strong>{{ step.title }}</strong>{% if step.is_proof %} <span class="badge">proof</span>{% endif %}
+            {% if step.flow_id and finding.engagement_id %} <a class="surface-ref" href="/reporting/engagements/{{ finding.engagement_id }}/traffic?q={{ step.url|urlencode }}">recorded flow</a>{% endif %}
+            <pre class="traffic-pre">{{ step.method }} {{ step.url }}{% for h in step.request_headers %}
+{{ h[0] }}: {{ h[1] }}{% endfor %}{% if step.request_body %}
+
+{{ step.request_body }}{% endif %}</pre>
+            {% if step.expected %}<p class="muted">Expected: {{ step.expected }}</p>{% endif %}
+            {% if step.proves %}<p class="muted">Proves: {{ step.proves }}</p>{% endif %}
+            {% if step.match %}<p class="surface-ref">match: {{ step.match|tojson }}</p>{% endif %}
+        </li>
+        {% endfor %}
+    </ol>
+    {% if finding.retests %}
+    <h4>Retests</h4>
+    <ul class="report-inline-list">
+        {% for r in finding.retests %}
+        <li>
+            <span class="cov-pill cov-{{ {'reproduced': 'vulnerable', 'fixed': 'tested', 'inconclusive': 'unverified'}.get(r.verdict, 'in_progress') }}">{{ r.verdict }}</span>
+            <span class="surface-ref">{{ (r.resolved_at or r.created_at)[:16]|replace('T', ' ') }}</span>
+            <a class="surface-ref" href="/executions#exec:{{ r.execution_id }}">execution</a>
+            {% if r.details and r.details.reason %}<span class="muted">{{ r.details.reason }}</span>{% endif %}
+            {% if r.details and r.details.steps %}{% for st in r.details.steps %}{% if st.error or st.reasons %}<span class="muted">step {{ st.step_no }}: {{ st.error or st.reasons|join('; ') }}</span>{% endif %}{% endfor %}{% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+</section>
+{% endif %}
 <div class="report-edit-grid">
     <section class="report-panel">
         <h3>Evidence</h3>

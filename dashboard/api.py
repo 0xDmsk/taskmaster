@@ -334,9 +334,12 @@ def get_report_findings(engagement_id=None, status=None, severity=None, query=No
 
 def get_report_finding_detail(finding_id):
     """Return one canonical report finding with engagement metadata."""
+    from state.retest import list_retests
+
     finding = get_finding(finding_id)
     if not finding:
         return None
+    finding["retests"] = list_retests(finding_id)
     engagement_id = finding.get("engagement_id")
     finding["engagement"] = None
     if engagement_id:

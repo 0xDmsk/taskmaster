@@ -1,4 +1,5 @@
 from state.reporting import finding_to_report_dict, get_finding
+from state.retest import list_retests
 
 
 def handle_get_reporting_finding(args):
@@ -13,4 +14,6 @@ def handle_get_reporting_finding(args):
     return {
         "finding": finding,
         "report_shape": finding_to_report_dict(finding),
+        # Newest first; pending retests whose execution ended are resolved here.
+        "retests": list_retests(finding_id),
     }

@@ -22,6 +22,7 @@ from state.reporting import (
     list_threat_models,
 )
 from state.exploration import frontier as exploration_frontier
+from state.retest import latest_verdicts
 from state.exploration import get_graph as get_exploration_graph
 from state.surface import list_surface
 from state.traffic import list_flows
@@ -123,6 +124,34 @@ def _suggest_asset_gaps(suggestions, surface):
                 f"{len(items)} {text}: {preview}.",
                 surface_refs=[i["ref"] for i in items[:20]],
             )
+
+
+def _suggest_retests(suggestions, engagement_id, findings):
+    """Findings that can't be retested yet, and retests that say a finding is fixed."""
+    live = [f for f in findings if f.get("status") in ("confirmed", "reported")]
+    no_repro = [f for f in live if not (f.get("reproduction") or {}).get("steps")]
+    if no_repro:
+        _suggest(
+            suggestions,
+            "low",
+            "finding_no_reproduction",
+            f"{len(no_repro)} confirmed/reported finding(s) have no structured reproduction — "
+            "record it with set_finding_reproduction (steps from list_traffic flow_ids, with a "
+            "match on the proof step) so it can be retested and lands in the report.",
+            finding_ids=[f["finding_id"] for f in no_repro[:20]],
+        )
+    verdicts = latest_verdicts(engagement_id)
+    fixed = [f for f in live if verdicts.get(f["finding_id"], {}).get("verdict") == "fixed"]
+    if fixed:
+        _suggest(
+            suggestions,
+            "medium",
+            "finding_retest_fixed",
+            f"The latest retest of {len(fixed)} finding(s) no longer reproduces: "
+            + ", ".join(f["title"] for f in fixed[:5])
+            + ". Confirm the fix and record it in the finding (and the report).",
+            finding_ids=[f["finding_id"] for f in fixed[:20]],
+        )
 
 
 def _suggest_exploration(suggestions, engagement_id):
@@ -339,6 +368,10 @@ def handle_suggest_next_action(args):
             "not_ready from request_reporting_docx — fill them via update_reporting_finding.",
             findings=not_ready[:20],
         )
+
+    # --- Reproduction and retests -----------------------------------------
+    if engagement_id:
+        _suggest_retests(suggestions, engagement_id, findings)
 
     # --- Findings still in triage ----------------------------------------
     in_triage = [f for f in findings if f.get("status") in TRIAGE_STATUSES]

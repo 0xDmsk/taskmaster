@@ -204,6 +204,29 @@ closest, `TBD` when unknown; off-list values are coerced to `Other`.
   backslashes. Lead with the verified / most-exposed item. Restructure layout to fit;
   never drop a path or token to save space.
 
+## Reproduction steps and retests
+
+Give every confirmed finding a **structured reproduction** with
+`set_finding_reproduction`: an entry point, prerequisites, and ordered steps, each a real
+HTTP request — take it from recorded traffic with `flow_id` (from `list_traffic`) rather
+than retyping it — with what the response should show (`expected`), what the step
+`proves`, and a machine check (`match`: `status`, `contains`, `not_contains`, `regex`) on
+at least the proof step. Steps marked `is_proof` (default: the last) demonstrate the
+vulnerability; the others are prerequisites (log in, fetch a token, create the object).
+A finding without a written `proof_of_concept` gets the steps rendered into the report.
+
+`retest_finding` queues a Kali python execution that replays the steps in order and
+reports **reproduced** (prerequisites worked, every proof matched), **fixed**
+(prerequisites worked, a proof no longer matches) or **inconclusive** (a prerequisite
+failed, a request errored, a credential was missing, or no proof matcher). Recorded
+credentials are redacted, so put the live ones in `retest_headers.json`
+(`{"Cookie": "...", "Authorization": "Bearer ..."}`) in the session folder and pass it as
+`session_dir` when you spawn the agent; spawn with `record_traffic` so the retest is
+evidenced too. After `wait_for_completion`, read the verdict from
+`get_reporting_finding` (`retests`, newest first — reading resolves it).
+`suggest_next_action` flags confirmed findings with no reproduction and findings whose
+latest retest says fixed.
+
 ## Threat modeling (evidence-grounded, two-pass)
 
 A per-engagement artifact you synthesize; Taskmaster stores/renders/exports it.
@@ -357,6 +380,8 @@ need to evidence; it costs nothing to the agent.
   `get_exploration_graph` (+ `intent_refs` on `request_security_action`).
 - **Recorded traffic:** `list_traffic`, `get_traffic_flow`, `recorder_status`
   (+ `record_traffic` on `spawn_agent`; the recorder itself calls the `record_traffic` tool).
+- **Reproduction / retest:** `set_finding_reproduction`, `retest_finding` (verdicts in
+  `get_reporting_finding.retests`).
 - **Reporting:** `create_reporting_engagement`, `list_reporting_engagements`,
   `create_reporting_finding`, `get_reporting_finding`, `update_reporting_finding`,
   `add_reporting_finding_evidence`, `add_reporting_finding_reference`,

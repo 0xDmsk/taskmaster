@@ -50,6 +50,7 @@ from tools.update_threat_model_entry import handle_update_threat_model_entry
 from tools.delete_threat_model_entry import handle_delete_threat_model_entry
 from tools.export_threat_model_markdown import handle_export_threat_model_markdown
 from tools.upsert_surface_items import handle_upsert_surface_items
+from tools.retest import handle_retest_finding, handle_set_finding_reproduction
 from tools.exploration import (
     handle_add_exploration_node,
     handle_get_exploration_graph,
@@ -1113,6 +1114,98 @@ TOOLS = {
                     ],
                 },
                 "include_evidence": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    "set_finding_reproduction": {
+        "description": (
+            "Record (replace) a report finding's structured reproduction: entry point, "
+            "prerequisites, and ordered steps — each a real HTTP request, ideally taken "
+            "from recorded traffic by flow_id, with what it should show (expected, plus a "
+            "machine-checkable match) and what it proves. Steps marked is_proof (default: "
+            "the last) demonstrate the vulnerability; the rest are prerequisites. Rendered "
+            "into the report when the finding has no written proof_of_concept, and "
+            "replayed by retest_finding."
+        ),
+        "handler": handle_set_finding_reproduction,
+        "inputSchema": {
+            "type": "object",
+            "required": ["finding_id", "steps"],
+            "properties": {
+                "finding_id": {"type": "string"},
+                "entry_point": {"type": "string"},
+                "prerequisites": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "flow_id": {
+                                "type": "string",
+                                "description": (
+                                    "Recorded traffic flow to take the request from "
+                                    "(list_traffic) — preferred over writing it out."
+                                ),
+                            },
+                            "method": {"type": "string"},
+                            "url": {"type": "string"},
+                            "headers": {
+                                "description": "[[name, value], ...] or {name: value}.",
+                            },
+                            "body": {"type": "string"},
+                            "expected": {
+                                "type": "string",
+                                "description": "What the response shows, in words.",
+                            },
+                            "proves": {"type": "string"},
+                            "match": {
+                                "type": "object",
+                                "description": (
+                                    "Machine check for retests: status (int or list), "
+                                    "contains, not_contains, regex — on the response body."
+                                ),
+                                "properties": {
+                                    "status": {},
+                                    "contains": {"type": "string"},
+                                    "not_contains": {"type": "string"},
+                                    "regex": {"type": "string"},
+                                },
+                            },
+                            "is_proof": {
+                                "type": "boolean",
+                                "description": (
+                                    "This step demonstrates the vulnerability (default: "
+                                    "the last step). Other steps are prerequisites."
+                                ),
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    },
+    "retest_finding": {
+        "description": (
+            "Queue a retest of a report finding: a Kali python execution that replays its "
+            "reproduction steps and checks each proof matcher. Verdict (in "
+            "get_reporting_finding.retests once the execution ends): reproduced, fixed "
+            "(prerequisites worked but a proof matcher no longer matches), or inconclusive "
+            "(a prerequisite failed, a request errored, a credential was missing). Recorded "
+            "credentials are redacted, so put the live ones in retest_headers.json "
+            "({header: value}) in the session_dir you mount on the agent. Spawn a kali "
+            "agent afterwards, as for any queued execution."
+        ),
+        "handler": handle_retest_finding,
+        "inputSchema": {
+            "type": "object",
+            "required": ["finding_id"],
+            "properties": {
+                "finding_id": {"type": "string"},
+                "target": {
+                    "type": "string",
+                    "description": "Target for the execution (default: first step's host).",
+                },
             },
         },
     },
